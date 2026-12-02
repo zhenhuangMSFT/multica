@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -236,4 +237,127 @@ func TestHandleUpdateKeepsBarrierOnlyWhenRestartWasScheduled(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHandleUpdateAttachmentDispatchAndValidation(t *testing.T) {
+	t.Run("routes attachment update through runAttachmentUpdateFn and restarts", func(t *testing.T) {
+		originalResolveSelfExecutable := resolveSelfExecutable
+		originalIsBrewInstall := isBrewInstall
+		resolveSelfExecutable = func() (string, error) { return "/tmp/multica-next", nil }
+		isBrewInstall = func() bool { return false }
+		t.Cleanup(func() {
+			resolveSelfExecutable = originalResolveSelfExecutable
+			isBrewInstall = originalIsBrewInstall
+		})
+
+		var lastPayload map[string]any
+		d, _ := updateReportDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&lastPayload)
+			w.WriteHeader(http.StatusOK)
+		})
+		d.runUpdateFn = func(string) (string, error) {
+			t.Fatal("release runUpdateFn must not be called for attachment updates")
+			return "", nil
+		}
+		var gotAttachmentID, gotSHA string
+		d.runAttachmentUpdateFn = func(_ context.Context, targetVersion, attachmentID, binarySHA256 string) (string, error) {
+			gotAttachmentID = attachmentID
+			gotSHA = binarySHA256
+			return "verified and replaced", nil
+		}
+		var restartCalls atomic.Int32
+		d.cancelFunc = func() { restartCalls.Add(1) }
+
+		wantSHA := "30aaa5a200000000000000000000000000000000000000000000000000000000"
+		d.handleUpdate(context.Background(), "runtime-1", &PendingUpdate{
+			ID:            "update-att-1",
+			TargetVersion: "0.6.4-pilot",
+			AttachmentID:  "att-uuid-1",
+			BinarySHA256:  wantSHA,
+		})
+
+		if gotAttachmentID != "att-uuid-1" || gotSHA != wantSHA {
+			t.Fatalf("attachment update args = (%q, %q), want (%q, %q)", gotAttachmentID, gotSHA, "att-uuid-1", wantSHA)
+		}
+		if lastPayload["status"] != "completed" {
+			t.Fatalf("status = %v, want completed", lastPayload["status"])
+		}
+		if restartCalls.Load() != 1 {
+			t.Fatalf("restart calls = %d, want 1", restartCalls.Load())
+		}
+	})
+
+	t.Run("fails closed when binary_sha256 is missing", func(t *testing.T) {
+		var lastPayload map[string]any
+		d, _ := updateReportDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&lastPayload)
+			w.WriteHeader(http.StatusOK)
+		})
+		d.runUpdateFn = func(string) (string, error) {
+			t.Fatal("release runUpdateFn must not be called")
+			return "", nil
+		}
+		d.runAttachmentUpdateFn = func(context.Context, string, string, string) (string, error) {
+			t.Fatal("runAttachmentUpdateFn must not be called without binary_sha256")
+			return "", nil
+		}
+
+		d.handleUpdate(context.Background(), "runtime-1", &PendingUpdate{
+			ID:            "update-att-2",
+			TargetVersion: "0.6.4-pilot",
+			AttachmentID:  "att-uuid-1",
+		})
+
+		if lastPayload["status"] != "failed" {
+			t.Fatalf("status = %v, want failed", lastPayload["status"])
+		}
+		if d.updating.Load() {
+			t.Fatal("updating flag should be cleared after failure")
+		}
+		if d.pauseClaims {
+			t.Fatal("pauseClaims should be cleared after failure")
+		}
+	})
+}
+
+func TestClientDownloadAttachment(t *testing.T) {
+	t.Run("downloads attachment with bearer token", func(t *testing.T) {
+		var gotAuth, gotPath string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotAuth = r.Header.Get("Authorization")
+			gotPath = r.URL.Path
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("zip-archive-bytes"))
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.URL)
+		c.SetToken("daemon-pat")
+		got, err := c.DownloadAttachment(context.Background(), "att-123")
+		if err != nil {
+			t.Fatalf("DownloadAttachment: %v", err)
+		}
+		if gotAuth != "Bearer daemon-pat" {
+			t.Fatalf("Authorization = %q, want Bearer daemon-pat", gotAuth)
+		}
+		if gotPath != "/api/attachments/att-123/download" {
+			t.Fatalf("path = %q", gotPath)
+		}
+		if string(got) != "zip-archive-bytes" {
+			t.Fatalf("body = %q", string(got))
+		}
+	})
+
+	t.Run("returns error on non-200 status", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"attachment not found"}`))
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.URL)
+		if _, err := c.DownloadAttachment(context.Background(), "missing"); err == nil {
+			t.Fatal("expected error for 404")
+		}
+	})
 }

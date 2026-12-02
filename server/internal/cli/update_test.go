@@ -1,8 +1,14 @@
 package cli
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -301,4 +307,130 @@ func TestUpdateDownloadTimeoutOrDefault(t *testing.T) {
 			}
 		})
 	}
+}
+
+func makeTestZip(t *testing.T, entryName string, content []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create(entryName)
+	if err != nil {
+		t.Fatalf("create zip entry: %v", err)
+	}
+	if _, err := w.Write(content); err != nil {
+		t.Fatalf("write zip entry: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close zip: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func makeTestTarGz(t *testing.T, entryName string, content []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     entryName,
+		Mode:     0o755,
+		Size:     int64(len(content)),
+		Typeflag: tar.TypeReg,
+	}); err != nil {
+		t.Fatalf("write tar header: %v", err)
+	}
+	if _, err := tw.Write(content); err != nil {
+		t.Fatalf("write tar body: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close tar: %v", err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatalf("close gzip: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestNormalizeSHA256Hex(t *testing.T) {
+	valid := strings.Repeat("aB", 32)
+	got, err := NormalizeSHA256Hex("  " + valid + "\n")
+	if err != nil {
+		t.Fatalf("expected valid sha256, got %v", err)
+	}
+	if got != strings.ToLower(valid) {
+		t.Fatalf("normalized = %q, want lowercase", got)
+	}
+
+	for _, bad := range []string{"", "deadbeef", strings.Repeat("z", 64), strings.Repeat("a", 63)} {
+		if _, err := NormalizeSHA256Hex(bad); err == nil {
+			t.Fatalf("expected error for %q", bad)
+		}
+	}
+}
+
+func TestInstallBinaryFromArchive(t *testing.T) {
+	newBin := []byte("new-multica-binary-payload")
+	sum := sha256.Sum256(newBin)
+	goodSHA := hex.EncodeToString(sum[:])
+
+	t.Run("windows zip installs when binary sha256 matches", func(t *testing.T) {
+		exePath := filepath.Join(t.TempDir(), "multica.exe")
+		if err := os.WriteFile(exePath, []byte("old-binary"), 0o755); err != nil {
+			t.Fatalf("seed exe: %v", err)
+		}
+		archive := makeTestZip(t, "nested/multica.exe", newBin)
+		out, err := installBinaryFromArchive(exePath, archive, strings.ToUpper(goodSHA), "windows")
+		if err != nil {
+			t.Fatalf("installBinaryFromArchive: %v", err)
+		}
+		if !strings.Contains(out, goodSHA) {
+			t.Fatalf("output %q did not mention verified digest", out)
+		}
+		got, err := os.ReadFile(exePath)
+		if err != nil {
+			t.Fatalf("read replaced exe: %v", err)
+		}
+		if !bytes.Equal(got, newBin) {
+			t.Fatalf("replaced binary = %q, want %q", got, newBin)
+		}
+	})
+
+	t.Run("unix tar.gz installs when binary sha256 matches", func(t *testing.T) {
+		exePath := filepath.Join(t.TempDir(), "multica")
+		if err := os.WriteFile(exePath, []byte("old-binary"), 0o755); err != nil {
+			t.Fatalf("seed exe: %v", err)
+		}
+		archive := makeTestTarGz(t, "multica", newBin)
+		if _, err := installBinaryFromArchive(exePath, archive, goodSHA, "linux"); err != nil {
+			t.Fatalf("installBinaryFromArchive: %v", err)
+		}
+		got, err := os.ReadFile(exePath)
+		if err != nil {
+			t.Fatalf("read replaced exe: %v", err)
+		}
+		if !bytes.Equal(got, newBin) {
+			t.Fatalf("replaced binary = %q, want %q", got, newBin)
+		}
+	})
+
+	t.Run("mismatched sha256 refuses replacement and preserves original binary", func(t *testing.T) {
+		exePath := filepath.Join(t.TempDir(), "multica.exe")
+		orig := []byte("original-binary")
+		if err := os.WriteFile(exePath, orig, 0o755); err != nil {
+			t.Fatalf("seed exe: %v", err)
+		}
+		archive := makeTestZip(t, "multica.exe", newBin)
+		wrongSHA := strings.Repeat("0", 64)
+		_, err := installBinaryFromArchive(exePath, archive, wrongSHA, "windows")
+		if err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+			t.Fatalf("expected SHA-256 mismatch error, got %v", err)
+		}
+		got, err := os.ReadFile(exePath)
+		if err != nil {
+			t.Fatalf("read preserved exe: %v", err)
+		}
+		if !bytes.Equal(got, orig) {
+			t.Fatalf("original binary was modified on mismatch")
+		}
+	})
 }

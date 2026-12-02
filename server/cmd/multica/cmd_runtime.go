@@ -88,6 +88,8 @@ func init() {
 
 	// runtime update
 	runtimeUpdateCmd.Flags().String("target-version", "", "Target version to update to (required)")
+	runtimeUpdateCmd.Flags().String("attachment-id", "", "Workspace attachment ID containing the release archive (requires --binary-sha256)")
+	runtimeUpdateCmd.Flags().String("binary-sha256", "", "Expected SHA-256 hex digest of the extracted multica binary (requires --attachment-id)")
 	runtimeUpdateCmd.Flags().String("output", "json", "Output format: table or json")
 	runtimeUpdateCmd.Flags().Bool("wait", false, "Wait for update to complete (poll until done)")
 
@@ -304,11 +306,30 @@ func runRuntimeUpdate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--target-version is required")
 	}
 
+	attachmentID, _ := cmd.Flags().GetString("attachment-id")
+	binarySHA256, _ := cmd.Flags().GetString("binary-sha256")
+	attachmentID = strings.TrimSpace(attachmentID)
+	binarySHA256 = strings.TrimSpace(binarySHA256)
+	if (attachmentID != "") != (binarySHA256 != "") {
+		return fmt.Errorf("--attachment-id and --binary-sha256 must be provided together")
+	}
+	if binarySHA256 != "" {
+		normalizedSHA, err := cli.NormalizeSHA256Hex(binarySHA256)
+		if err != nil {
+			return fmt.Errorf("--binary-sha256: %w", err)
+		}
+		binarySHA256 = normalizedSHA
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), cli.AtLeastAPITimeout(150*time.Second))
 	defer cancel()
 
 	body := map[string]any{
 		"target_version": targetVersion,
+	}
+	if attachmentID != "" {
+		body["attachment_id"] = attachmentID
+		body["binary_sha256"] = binarySHA256
 	}
 
 	var update map[string]any

@@ -49,6 +49,23 @@ The metadata mirror must serve `/repos/multica-ai/multica/releases/latest` and
 `/<tag>/<asset-name>` and preserve the published `checksums.txt` contents.
 When these variables are unset, the GitHub defaults remain unchanged.
 
+Self-hosted deployments can also push a private, checksum-pinned release archive
+directly to an online daemon over `MULTICA_SERVER_URL` using a workspace
+attachment (`.zip` containing `multica.exe` on Windows, `.tar.gz` containing
+`multica` on Unix):
+
+```bash
+multica runtime update <runtime-id> \
+  --target-version 0.6.4-pilot \
+  --attachment-id <workspace-attachment-uuid> \
+  --binary-sha256 <64-char-hex-sha256-of-extracted-binary> \
+  --wait
+```
+
+The daemon waits until no tasks are active, downloads the attachment with its
+own bearer token, verifies the extracted binary's SHA-256 before replacing the
+executable, and restarts itself automatically.
+
 ## Quick Start
 
 ```bash

@@ -750,6 +750,52 @@ func (c *Client) ReportUpdateResult(ctx context.Context, runtimeID, updateID str
 	return c.postJSON(ctx, fmt.Sprintf("/api/daemon/runtimes/%s/update/%s/result", runtimeID, updateID), result, nil)
 }
 
+const maxUpdateAttachmentBytes = 100 << 20 // 100 MiB safety cap for release archives
+
+// DownloadAttachment downloads a workspace attachment using the daemon's
+// authenticated bearer token. Uses bundleClient so the caller's context
+// controls the download deadline rather than the 30s control-plane timeout.
+func (c *Client) DownloadAttachment(ctx context.Context, attachmentID string) ([]byte, error) {
+	path := fmt.Sprintf("/api/attachments/%s/download", url.PathEscape(attachmentID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create attachment download request: %w", err)
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	c.setIdentityHeaders(req)
+
+	httpClient := c.bundleClient
+	if httpClient == nil {
+		httpClient = c.client
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("download attachment %s: %w", attachmentID, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, &requestError{
+			Method:     http.MethodGet,
+			Path:       path,
+			StatusCode: resp.StatusCode,
+			Body:       string(errBody),
+		}
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxUpdateAttachmentBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read attachment %s: %w", attachmentID, err)
+	}
+	if len(data) > maxUpdateAttachmentBytes {
+		return nil, fmt.Errorf("attachment %s exceeds maximum allowed update archive size (%d bytes)", attachmentID, maxUpdateAttachmentBytes)
+	}
+	return data, nil
+}
+
 // ReportModelListResult sends the model-discovery result back to the server.
 func (c *Client) ReportModelListResult(ctx context.Context, runtimeID, requestID string, result map[string]any) error {
 	return c.postJSON(ctx, fmt.Sprintf("/api/daemon/runtimes/%s/models/%s/result", runtimeID, requestID), result, nil)

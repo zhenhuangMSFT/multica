@@ -1390,6 +1390,8 @@ func (h *Handler) processHeartbeat(ctx context.Context, runtimeID string, suppor
 			ack.PendingUpdate = &protocol.DaemonHeartbeatPendingUpdate{
 				ID:            pending.ID,
 				TargetVersion: pending.TargetVersion,
+				AttachmentID:  pending.AttachmentID,
+				BinarySHA256:  pending.BinarySHA256,
 			}
 		}
 	case probeUpdateErr != nil:

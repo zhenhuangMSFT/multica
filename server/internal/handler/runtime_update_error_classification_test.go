@@ -17,7 +17,7 @@ type failingUpdateStore struct {
 	createErr error
 }
 
-func (s *failingUpdateStore) Create(context.Context, string, string, string) (*UpdateRequest, error) {
+func (s *failingUpdateStore) Create(context.Context, string, string, string, ...UpdateCreateOptions) (*UpdateRequest, error) {
 	return nil, s.createErr
 }
 
