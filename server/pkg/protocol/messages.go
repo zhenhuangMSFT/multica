@@ -439,6 +439,8 @@ const HeartbeatStatusRuntimeGone = "runtime_gone"
 type DaemonHeartbeatPendingUpdate struct {
 	ID            string `json:"id"`
 	TargetVersion string `json:"target_version"`
+	AttachmentID  string `json:"attachment_id,omitempty"`
+	BinarySHA256  string `json:"binary_sha256,omitempty"`
 }
 
 // DaemonHeartbeatPendingModelList describes a request for the daemon to

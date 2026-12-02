@@ -246,3 +246,77 @@ func TestRunRuntimeDeleteConflictWithoutMessageKeepsWrapper(t *testing.T) {
 		t.Fatalf("error = %q, want the generic wrapper", err.Error())
 	}
 }
+
+func newRuntimeUpdateTestCmd(serverURL string) *cobra.Command {
+	cmd := &cobra.Command{Use: "update"}
+	cmd.Flags().String("server-url", "", "")
+	cmd.Flags().String("workspace-id", "", "")
+	cmd.Flags().String("profile", "", "")
+	cmd.Flags().String("target-version", "", "")
+	cmd.Flags().String("attachment-id", "", "")
+	cmd.Flags().String("binary-sha256", "", "")
+	cmd.Flags().String("output", "json", "")
+	cmd.Flags().Bool("wait", false, "")
+	_ = cmd.Flags().Set("server-url", serverURL)
+	_ = cmd.Flags().Set("workspace-id", "ws-1")
+	return cmd
+}
+
+func TestRunRuntimeUpdateAttachmentFlags(t *testing.T) {
+	redirectTestHome(t, t.TempDir())
+	t.Setenv("MULTICA_TOKEN", "test-token")
+
+	t.Run("rejects attachment-id without binary-sha256", func(t *testing.T) {
+		cmd := newRuntimeUpdateTestCmd("http://127.0.0.1:1")
+		_ = cmd.Flags().Set("target-version", "0.6.4-pilot")
+		_ = cmd.Flags().Set("attachment-id", "att-1")
+		err := runRuntimeUpdate(cmd, []string{"rt-1"})
+		if err == nil || !strings.Contains(err.Error(), "must be provided together") {
+			t.Fatalf("expected paired flag error, got %v", err)
+		}
+	})
+
+	t.Run("rejects invalid binary-sha256", func(t *testing.T) {
+		cmd := newRuntimeUpdateTestCmd("http://127.0.0.1:1")
+		_ = cmd.Flags().Set("target-version", "0.6.4-pilot")
+		_ = cmd.Flags().Set("attachment-id", "att-1")
+		_ = cmd.Flags().Set("binary-sha256", "not-hex")
+		err := runRuntimeUpdate(cmd, []string{"rt-1"})
+		if err == nil || !strings.Contains(err.Error(), "64-character hex") {
+			t.Fatalf("expected invalid sha256 error, got %v", err)
+		}
+	})
+
+	t.Run("posts normalized attachment_id and binary_sha256", func(t *testing.T) {
+		var gotBody map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/api/runtimes/rt-1/update" {
+				t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+			}
+			if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+				t.Fatalf("decode body: %v", err)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "upd-1", "status": "pending"})
+		}))
+		defer srv.Close()
+
+		upperSHA := strings.Repeat("AB", 32)
+		cmd := newRuntimeUpdateTestCmd(srv.URL)
+		_ = cmd.Flags().Set("target-version", "0.6.4-pilot")
+		_ = cmd.Flags().Set("attachment-id", "att-1")
+		_ = cmd.Flags().Set("binary-sha256", upperSHA)
+
+		_, err := captureRuntimeStdout(t, func() error {
+			return runRuntimeUpdate(cmd, []string{"rt-1"})
+		})
+		if err != nil {
+			t.Fatalf("runRuntimeUpdate: %v", err)
+		}
+		if gotBody["attachment_id"] != "att-1" {
+			t.Fatalf("attachment_id = %v, want att-1", gotBody["attachment_id"])
+		}
+		if gotBody["binary_sha256"] != strings.ToLower(upperSHA) {
+			t.Fatalf("binary_sha256 = %v, want lowercase hex", gotBody["binary_sha256"])
+		}
+	})
+}

@@ -16,6 +16,8 @@ func TestRedisUpdateStore_EnvelopePersistsRunStartedAt(t *testing.T) {
 		InitiatorUserID: "user-1",
 		Status:          UpdateRunning,
 		TargetVersion:   "v1.2.3",
+		AttachmentID:    "att-1",
+		BinarySHA256:    "30aaa5a200000000000000000000000000000000000000000000000000000000",
 		CreatedAt:       now.Add(-time.Second),
 		UpdatedAt:       now,
 		RunStartedAt:    &now,
@@ -37,6 +39,9 @@ func TestRedisUpdateStore_EnvelopePersistsRunStartedAt(t *testing.T) {
 	}
 	if got.TargetVersion != "v1.2.3" {
 		t.Fatalf("target version lost: %+v", got)
+	}
+	if got.AttachmentID != "att-1" || got.BinarySHA256 != req.BinarySHA256 {
+		t.Fatalf("attachment artifact metadata lost: %+v", got)
 	}
 	if got.InitiatorUserID != "user-1" {
 		t.Fatalf("initiator user ID lost: %+v", got)

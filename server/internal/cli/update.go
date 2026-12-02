@@ -8,6 +8,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -449,32 +450,106 @@ func UpdateViaDownloadWithTimeout(targetVersion string, downloadTimeout time.Dur
 	}
 
 	// Extract the binary from the archive.
+	binaryData, err := extractBinaryForOS(archiveData, runtime.GOOS)
+	if err != nil {
+		return "", err
+	}
+
+	if err := installBinaryBytes(exePath, binaryData); err != nil {
+		return "", err
+	}
+
+	return fmt.Sprintf("Downloaded %s and replaced %s", assetName, exePath), nil
+}
+
+// NormalizeSHA256Hex validates a 64-character hex SHA-256 digest and returns
+// its canonical lowercase form.
+func NormalizeSHA256Hex(raw string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if len(s) != 64 {
+		return "", fmt.Errorf("binary_sha256 must be a 64-character hex SHA-256 digest")
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return "", fmt.Errorf("binary_sha256 must be a 64-character hex SHA-256 digest")
+		}
+	}
+	return s, nil
+}
+
+// UpdateFromArchiveBytes extracts the multica binary from a downloaded release
+// archive (.zip on Windows, .tar.gz on Unix), verifies the extracted binary's
+// SHA-256 against expectedBinarySHA256, and atomically replaces the running
+// executable.
+func UpdateFromArchiveBytes(archiveData []byte, expectedBinarySHA256 string) (string, error) {
+	exePath, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("determine executable path: %w", err)
+	}
+	exePath, err = filepath.EvalSymlinks(exePath)
+	if err != nil {
+		return "", fmt.Errorf("resolve executable path: %w", err)
+	}
+	return installBinaryFromArchive(exePath, archiveData, expectedBinarySHA256, runtime.GOOS)
+}
+
+func installBinaryFromArchive(exePath string, archiveData []byte, expectedBinarySHA256 string, goos string) (string, error) {
+	expectedHex, err := NormalizeSHA256Hex(expectedBinarySHA256)
+	if err != nil {
+		return "", err
+	}
+
+	binaryData, err := extractBinaryForOS(archiveData, goos)
+	if err != nil {
+		return "", err
+	}
+
+	sum := sha256.Sum256(binaryData)
+	actualHex := hex.EncodeToString(sum[:])
+	if subtle.ConstantTimeCompare([]byte(actualHex), []byte(expectedHex)) != 1 {
+		return "", fmt.Errorf("binary SHA-256 mismatch: expected %s, got %s", expectedHex, actualHex)
+	}
+
+	if err := installBinaryBytes(exePath, binaryData); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Verified binary sha256:%s and replaced %s", actualHex, exePath), nil
+}
+
+func extractBinaryForOS(archiveData []byte, goos string) ([]byte, error) {
 	binaryName := "multica"
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		binaryName = "multica.exe"
 	}
-	var binaryData []byte
-	if runtime.GOOS == "windows" {
+	var (
+		binaryData []byte
+		err        error
+	)
+	if goos == "windows" {
 		binaryData, err = extractBinaryFromZip(bytes.NewReader(archiveData), binaryName)
 	} else {
 		binaryData, err = extractBinaryFromTarGz(bytes.NewReader(archiveData), binaryName)
 	}
 	if err != nil {
-		return "", fmt.Errorf("extract binary: %w", err)
+		return nil, fmt.Errorf("extract binary: %w", err)
 	}
+	return binaryData, nil
+}
 
+func installBinaryBytes(exePath string, binaryData []byte) error {
 	// Atomic replace: write to temp file, then rename over the original.
 	dir := filepath.Dir(exePath)
 	tmpFile, err := os.CreateTemp(dir, "multica-update-*")
 	if err != nil {
-		return "", fmt.Errorf("create temp file: %w", err)
+		return fmt.Errorf("create temp file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
 
 	if _, err := tmpFile.Write(binaryData); err != nil {
 		tmpFile.Close()
 		os.Remove(tmpPath)
-		return "", fmt.Errorf("write temp file: %w", err)
+		return fmt.Errorf("write temp file: %w", err)
 	}
 	tmpFile.Close()
 
@@ -482,21 +557,20 @@ func UpdateViaDownloadWithTimeout(targetVersion string, downloadTimeout time.Dur
 	info, err := os.Stat(exePath)
 	if err != nil {
 		os.Remove(tmpPath)
-		return "", fmt.Errorf("stat original binary: %w", err)
+		return fmt.Errorf("stat original binary: %w", err)
 	}
 	if err := os.Chmod(tmpPath, info.Mode()); err != nil {
 		os.Remove(tmpPath)
-		return "", fmt.Errorf("chmod temp file: %w", err)
+		return fmt.Errorf("chmod temp file: %w", err)
 	}
 
 	// Replace the original binary. On Windows this moves the running executable
 	// aside first; on Unix a plain rename over the running inode is fine.
 	if err := replaceBinary(tmpPath, exePath); err != nil {
 		os.Remove(tmpPath)
-		return "", fmt.Errorf("replace binary: %w", err)
+		return fmt.Errorf("replace binary: %w", err)
 	}
-
-	return fmt.Sprintf("Downloaded %s and replaced %s", assetName, exePath), nil
+	return nil
 }
 
 // extractBinaryFromTarGz reads a .tar.gz stream and returns the contents of the

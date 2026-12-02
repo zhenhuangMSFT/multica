@@ -6,12 +6,15 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/multica-ai/multica/server/internal/cli"
 	"github.com/multica-ai/multica/server/internal/logger"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // CLI update request store
@@ -33,11 +36,20 @@ type UpdateRequest struct {
 	InitiatorUserID string       `json:"-"`
 	Status          UpdateStatus `json:"status"`
 	TargetVersion   string       `json:"target_version"`
+	AttachmentID    string       `json:"attachment_id,omitempty"`
+	BinarySHA256    string       `json:"binary_sha256,omitempty"`
 	Output          string       `json:"output,omitempty"`
 	Error           string       `json:"error,omitempty"`
 	CreatedAt       time.Time    `json:"created_at"`
 	UpdatedAt       time.Time    `json:"updated_at"`
 	RunStartedAt    *time.Time   `json:"-"`
+}
+
+// UpdateCreateOptions carries optional artifact pinning for server-delivered
+// attachment updates.
+type UpdateCreateOptions struct {
+	AttachmentID string
+	BinarySHA256 string
 }
 
 const (
@@ -47,7 +59,7 @@ const (
 )
 
 type UpdateStore interface {
-	Create(ctx context.Context, runtimeID, targetVersion, initiatorUserID string) (*UpdateRequest, error)
+	Create(ctx context.Context, runtimeID, targetVersion, initiatorUserID string, opts ...UpdateCreateOptions) (*UpdateRequest, error)
 	Get(ctx context.Context, id string) (*UpdateRequest, error)
 	HasPending(ctx context.Context, runtimeID string) (bool, error)
 	PopPending(ctx context.Context, runtimeID string) (*UpdateRequest, error)
@@ -93,7 +105,7 @@ func NewInMemoryUpdateStore() *InMemoryUpdateStore {
 	}
 }
 
-func (s *InMemoryUpdateStore) Create(_ context.Context, runtimeID, targetVersion, initiatorUserID string) (*UpdateRequest, error) {
+func (s *InMemoryUpdateStore) Create(_ context.Context, runtimeID, targetVersion, initiatorUserID string, opts ...UpdateCreateOptions) (*UpdateRequest, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -111,12 +123,19 @@ func (s *InMemoryUpdateStore) Create(_ context.Context, runtimeID, targetVersion
 		}
 	}
 
+	var opt UpdateCreateOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
 	req := &UpdateRequest{
 		ID:              randomID(),
 		RuntimeID:       runtimeID,
 		InitiatorUserID: initiatorUserID,
 		Status:          UpdatePending,
 		TargetVersion:   targetVersion,
+		AttachmentID:    opt.AttachmentID,
+		BinarySHA256:    opt.BinarySHA256,
 		CreatedAt:       time.Now(),
 		UpdatedAt:       time.Now(),
 	}
@@ -220,14 +239,52 @@ func (h *Handler) InitiateUpdate(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		TargetVersion string `json:"target_version"`
+		AttachmentID  string `json:"attachment_id,omitempty"`
+		BinarySHA256  string `json:"binary_sha256,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	req.TargetVersion = strings.TrimSpace(req.TargetVersion)
+	req.AttachmentID = strings.TrimSpace(req.AttachmentID)
+	req.BinarySHA256 = strings.TrimSpace(req.BinarySHA256)
 	if req.TargetVersion == "" {
 		writeError(w, http.StatusBadRequest, "target_version is required")
 		return
+	}
+
+	var createOpts UpdateCreateOptions
+	if req.AttachmentID != "" || req.BinarySHA256 != "" {
+		if req.AttachmentID == "" {
+			writeError(w, http.StatusBadRequest, "attachment_id is required when binary_sha256 is set")
+			return
+		}
+		if req.BinarySHA256 == "" {
+			writeError(w, http.StatusBadRequest, "binary_sha256 is required when attachment_id is set")
+			return
+		}
+		normalizedSHA, err := cli.NormalizeSHA256Hex(req.BinarySHA256)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		attUUID, ok := parseUUIDOrBadRequest(w, req.AttachmentID, "attachment_id")
+		if !ok {
+			return
+		}
+		att, err := h.Queries.GetAttachment(r.Context(), db.GetAttachmentParams{
+			ID:          attUUID,
+			WorkspaceID: rt.WorkspaceID,
+		})
+		if err != nil {
+			writeError(w, http.StatusNotFound, "attachment not found")
+			return
+		}
+		createOpts = UpdateCreateOptions{
+			AttachmentID: uuidToString(att.ID),
+			BinarySHA256: normalizedSHA,
+		}
 	}
 
 	update, err := h.UpdateStore.Create(
@@ -235,6 +292,7 @@ func (h *Handler) InitiateUpdate(w http.ResponseWriter, r *http.Request) {
 		uuidToString(rt.ID),
 		req.TargetVersion,
 		uuidToString(member.UserID),
+		createOpts,
 	)
 	if err != nil {
 		// Only the in-progress rejection is a conflict the caller can act on.

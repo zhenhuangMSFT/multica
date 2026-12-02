@@ -109,3 +109,28 @@ func TestInMemoryUpdateStore_RejectsConcurrentActiveUntilTerminal(t *testing.T) 
 		t.Fatalf("create after terminal should succeed: %v", err)
 	}
 }
+
+func TestInMemoryUpdateStore_PreservesAttachmentArtifact(t *testing.T) {
+	ctx := context.Background()
+	store := NewInMemoryUpdateStore()
+
+	sha := "30aaa5a200000000000000000000000000000000000000000000000000000000"
+	req, err := store.Create(ctx, "rt-1", "v0.6.4-pilot", "user-1", UpdateCreateOptions{
+		AttachmentID: "att-123",
+		BinarySHA256: sha,
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if req.AttachmentID != "att-123" || req.BinarySHA256 != sha {
+		t.Fatalf("created request lost artifact metadata: %+v", req)
+	}
+
+	popped, err := store.PopPending(ctx, "rt-1")
+	if err != nil {
+		t.Fatalf("pop: %v", err)
+	}
+	if popped == nil || popped.AttachmentID != "att-123" || popped.BinarySHA256 != sha {
+		t.Fatalf("popped request lost artifact metadata: %+v", popped)
+	}
+}

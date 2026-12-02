@@ -43,7 +43,11 @@ func NewRedisUpdateStore(rdb redis.UniversalClient) *RedisUpdateStore {
 	return &RedisUpdateStore{rdb: rdb}
 }
 
-func (s *RedisUpdateStore) Create(ctx context.Context, runtimeID, targetVersion, initiatorUserID string) (*UpdateRequest, error) {
+func (s *RedisUpdateStore) Create(ctx context.Context, runtimeID, targetVersion, initiatorUserID string, opts ...UpdateCreateOptions) (*UpdateRequest, error) {
+	var opt UpdateCreateOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
 	now := time.Now()
 	req := &UpdateRequest{
 		ID:              randomID(),
@@ -51,6 +55,8 @@ func (s *RedisUpdateStore) Create(ctx context.Context, runtimeID, targetVersion,
 		InitiatorUserID: initiatorUserID,
 		Status:          UpdatePending,
 		TargetVersion:   targetVersion,
+		AttachmentID:    opt.AttachmentID,
+		BinarySHA256:    opt.BinarySHA256,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}

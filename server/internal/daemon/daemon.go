@@ -744,6 +744,9 @@ type Daemon struct {
 	// New() and overridable in tests so the auto-update poller can be exercised
 	// without touching the real network or the brew CLI.
 	runUpdateFn func(targetVersion string) (string, error)
+	// runAttachmentUpdateFn executes a checksum-pinned workspace attachment
+	// upgrade. Set to d.runAttachmentUpdate by New() and overridable in tests.
+	runAttachmentUpdateFn func(ctx context.Context, targetVersion, attachmentID, binarySHA256 string) (string, error)
 }
 
 type profileLaunchSpec struct {
@@ -813,6 +816,7 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 	d.executionEnvironmentCommand = defaultExecutionEnvironmentCommand
 	d.runner = taskRunnerFunc(d.runTask)
 	d.runUpdateFn = d.runUpdate
+	d.runAttachmentUpdateFn = d.runAttachmentUpdate
 	return d
 }
 
@@ -5005,7 +5009,23 @@ func (d *Daemon) handleUpdate(ctx context.Context, runtimeID string, update *Pen
 		"status": "running",
 	})
 
-	output, err := d.runUpdateFn(update.TargetVersion)
+	var (
+		output string
+		err    error
+	)
+	if update.AttachmentID != "" || update.BinarySHA256 != "" {
+		if update.AttachmentID == "" || update.BinarySHA256 == "" {
+			err = fmt.Errorf("attachment update requires both attachment_id and binary_sha256")
+		} else {
+			fn := d.runAttachmentUpdateFn
+			if fn == nil {
+				fn = d.runAttachmentUpdate
+			}
+			output, err = fn(ctx, update.TargetVersion, update.AttachmentID, update.BinarySHA256)
+		}
+	} else {
+		output, err = d.runUpdateFn(update.TargetVersion)
+	}
 	if err != nil {
 		d.logger.Error("CLI update failed", "error", err, "output", output)
 		d.reportUpdateResult(ctx, runtimeID, update.ID, map[string]any{
@@ -5097,6 +5117,27 @@ func (d *Daemon) runUpdate(targetVersion string) (string, error) {
 	out, err := cli.UpdateViaDownload(targetVersion)
 	if err != nil {
 		return out, fmt.Errorf("download update failed: %w", err)
+	}
+	return out, nil
+}
+
+// runAttachmentUpdate downloads a workspace attachment archive from the Multica
+// server, verifies the extracted binary against binarySHA256, and replaces the
+// running executable in place.
+func (d *Daemon) runAttachmentUpdate(ctx context.Context, targetVersion, attachmentID, binarySHA256 string) (string, error) {
+	if strings.TrimSpace(attachmentID) == "" || strings.TrimSpace(binarySHA256) == "" {
+		return "", fmt.Errorf("attachment update requires both attachment_id and binary_sha256")
+	}
+	d.logger.Info("updating CLI via workspace attachment...", "target_version", targetVersion, "attachment_id", attachmentID)
+	dlCtx, cancel := context.WithTimeout(ctx, cli.DefaultUpdateDownloadTimeout)
+	defer cancel()
+	archiveData, err := d.client.DownloadAttachment(dlCtx, attachmentID)
+	if err != nil {
+		return "", fmt.Errorf("download attachment update failed: %w", err)
+	}
+	out, err := cli.UpdateFromArchiveBytes(archiveData, binarySHA256)
+	if err != nil {
+		return out, fmt.Errorf("install attachment update failed: %w", err)
 	}
 	return out, nil
 }
