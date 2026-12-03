@@ -395,6 +395,7 @@ func TestParseCodexModelCatalogMalformed(t *testing.T) {
 }
 
 func TestDiscoverCodexModelsVersionGateAndFallback(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
 	if runtime.GOOS == "windows" {
 		t.Skip("shell-script fake binary requires a POSIX shell")
 	}

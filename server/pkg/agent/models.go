@@ -211,13 +211,21 @@ func ListModels(ctx context.Context, providerType string, runtimeCmd Command) (C
 	}
 	switch providerType {
 	case "claude":
-		return cachedDiscovery(discoveryCacheKey(providerType, runtimeCmd), func() (Catalog, error) {
+		catalog, err := cachedDiscovery(discoveryCacheKey(providerType, runtimeCmd), func() (Catalog, error) {
 			return discoverClaudeCatalog(ctx, runtimeCmd), nil
 		})
+		if err != nil {
+			return Catalog{}, err
+		}
+		return claudeConfiguredProviderCatalog(ctx, runtimeCmd, catalog)
 	case "codex":
-		return cachedDiscovery(discoveryCacheKey(providerType, runtimeCmd), func() (Catalog, error) {
+		catalog, err := cachedDiscovery(discoveryCacheKey(providerType, runtimeCmd), func() (Catalog, error) {
 			return discoverCodexCatalog(ctx, runtimeCmd), nil
 		})
+		if err != nil {
+			return Catalog{}, err
+		}
+		return codexConfiguredProviderCatalog(ctx, runtimeCmd, catalog)
 	case "antigravity":
 		// agy 1.0.6 added a `--model` flag plus an `agy models` catalog
 		// command (MUL-3125). Enumerate it on demand like the other
