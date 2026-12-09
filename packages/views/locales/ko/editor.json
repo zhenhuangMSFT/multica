@@ -1,4 +1,9 @@
 {
+  "reply_options": {
+    "sending": "전송 중…",
+    "failed": "답장을 보내지 못했습니다. 다시 시도하세요.",
+    "sent": "전송됨: {{option}}"
+  },
   "bubble_menu": {
     "bold": "굵게",
     "italic": "기울임",

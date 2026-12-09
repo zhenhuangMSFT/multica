@@ -1,4 +1,9 @@
 {
+  "reply_options": {
+    "sending": "送信中…",
+    "failed": "返信できませんでした。もう一度お試しください。",
+    "sent": "送信済み：{{option}}"
+  },
   "bubble_menu": {
     "bold": "太字",
     "italic": "斜体",

@@ -12,7 +12,7 @@
  * regression that reintroduces a Chat-only renderer fails here.
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 
@@ -213,6 +213,42 @@ async function expectMermaidRendered(container: HTMLElement) {
   // Not a plain code block: the fence was upgraded.
   expect(container.querySelector("code.hljs")).toBeNull();
 }
+
+describe("agent-proposed replies", () => {
+  const body = "Which version?\n\n```options\nKeep this version\nUse the previous version\n```";
+
+  it("submits the visible chat choice from the settled answer, not the user row or transcript", async () => {
+    const client = makeClient();
+    seedTimeline(client, body);
+    const send = vi.fn().mockResolvedValue(true);
+    render(withClient(<ChatMessageList messages={[userMessage(body), assistantMessage(body)] as never}
+      pendingTask={null} availability={undefined} onQuickAction={send} />, client));
+    const choice = screen.getByRole("button", { name: "Keep this version" });
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.click(choice);
+    fireEvent.click(choice);
+    await waitFor(() => expect(choice).toBeDisabled());
+    expect(send.mock.calls).toEqual([[{ label: "Keep this version", prompt: "Keep this version" }]]);
+  });
+
+  it("allows retry after a refused comment and locks both choices after acceptance", async () => {
+    const reply = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce("reply-id");
+    render(<ReadonlyContent content={body} onOptionReply={reply} />);
+    const choice = screen.getByRole("button", { name: "Use the previous version" });
+    fireEvent.click(choice);
+    await screen.findByText("Reply not sent. Try again.");
+    fireEvent.click(choice);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Keep this version" })).toBeDisabled());
+    expect(reply.mock.calls).toEqual([["Use the previous version"], ["Use the previous version"]]);
+  });
+
+  it.each([body.slice(0, -3), body.replace("options", "options-extra"), body.replace("Keep this version", "<b>Hidden</b>"),
+    body.replace("Keep this version", "Use the previous version")])("leaves malformed choice fences as code: %s", (content) => {
+    const { container } = render(<ReadonlyContent content={content} onOptionReply={vi.fn()} />);
+    expect(container.querySelector("pre code")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Use the previous version" })).toBeNull();
+  });
+});
 
 describe("Mermaid parity across the five surfaces", () => {
   it("renders a diagram in an Issue description", async () => {

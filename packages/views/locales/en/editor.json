@@ -1,4 +1,9 @@
 {
+  "reply_options": {
+    "sending": "Sending…",
+    "failed": "Reply not sent. Try again.",
+    "sent": "Sent: {{option}}"
+  },
   "bubble_menu": {
     "bold": "Bold",
     "italic": "Italic",

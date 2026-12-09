@@ -30,6 +30,7 @@ import {
 import { useScrollFade } from "@multica/ui/hooks/use-scroll-fade";
 import { isTaskMessageTaskId, taskMessagesOptions } from "@multica/core/chat/queries";
 import { RichContent } from "../../rich-content";
+import type { OptionReply } from "../../rich-content/reply-options";
 import { RichContentScrollRootProvider } from "../../rich-content/scroll-root";
 import { copyText } from "@multica/ui/lib/clipboard";
 import { AttachmentList } from "../../issues/components/comment-card";
@@ -615,6 +616,8 @@ function AssistantMessage({
   // a non-empty canonical answer replaces timeline text after settlement.
   const canonicalAnswer =
     !isNoResponse && settledContent?.trim() ? settledContent : undefined;
+  const onOptionReply: OptionReply | undefined = message && onQuickAction
+    ? (text) => onQuickAction({ label: text, prompt: text }) : undefined;
 
   return (
     <div className="w-full space-y-1.5">
@@ -625,6 +628,8 @@ function AssistantMessage({
           phase={phase}
           isStreaming={!message}
           settledContent={canonicalAnswer}
+          onOptionReply={onOptionReply}
+          optionsDisabled={quickActionsDisabled || isPending}
         />
       )}
       {isNoResponse ? (
@@ -632,6 +637,8 @@ function AssistantMessage({
       ) : message && timeline.length === 0 ? (
         <RichContent
           content={settledContent ?? message.content}
+          onOptionReply={onOptionReply}
+          optionsDisabled={quickActionsDisabled || isPending}
           attachments={message.attachments}
           density="compact"
           phase="settled"
@@ -1083,8 +1090,12 @@ function TimelineView({
   attachments,
   phase = "settled",
   settledContent,
+  onOptionReply,
+  optionsDisabled,
 }: {
   items: ChatTimelineItem[];
+  onOptionReply?: OptionReply;
+  optionsDisabled?: boolean;
   isStreaming?: boolean;
   attachments?: import("@multica/core/types").Attachment[];
   phase?: "streaming" | "settled";
@@ -1108,6 +1119,8 @@ function TimelineView({
         <RichContent
           key="answer"
           content={settledContent}
+          onOptionReply={onOptionReply}
+          optionsDisabled={optionsDisabled}
           attachments={attachments}
           density="compact"
           phase="settled"

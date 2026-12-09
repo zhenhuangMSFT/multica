@@ -75,6 +75,7 @@ import { computeClosedFences, type ClosedFence } from "./streaming-fence";
 import { remarkRepairCjkStrongTrailingWhitespace } from "./cjk-emphasis";
 import {
   CodeBlockShell,
+  getReplyOptions,
   RichFenceBlock,
   StaticCodeBody,
   isRichFenceLanguage,
@@ -82,6 +83,7 @@ import {
 } from "./rich-code-block";
 import { RichTable, RichTableSourceContext } from "./rich-table";
 import { getTextContent } from "./rich-table-model";
+import { OptionReplyContext, ReplyOptions, type OptionReply } from "./reply-options";
 import "katex/dist/katex.min.css";
 import "../editor/styles/index.css";
 import "./rich-content.css";
@@ -449,6 +451,10 @@ function readFencedCodeChild(children: ReactNode): {
 function RichPre({ children }: RichPreProps) {
   const { language, offset } = readFencedCodeChild(children);
   const isFenceClosed = useClosedFence(offset) != null;
+  const { send, disabled } = useContext(OptionReplyContext);
+  const body = getTextContent(children);
+  const options = send && getReplyOptions(language, isFenceClosed, body);
+  if (options) return <ReplyOptions key={body} options={options} onReply={send} disabled={disabled} />;
 
   // Upgraded fences escape the <pre><code> envelope entirely. An OPEN
   // mermaid/html fence deliberately falls through to the normal code shell, so
@@ -460,7 +466,7 @@ function RichPre({ children }: RichPreProps) {
   return (
     <CodeBlockShell
       language={language}
-      code={getTextContent(children).replace(/\n$/, "")}
+      code={body.replace(/\n$/, "")}
     >
       {children}
     </CodeBlockShell>
@@ -537,6 +543,8 @@ const REHYPE_PLUGINS = [
 
 export interface RichContentProps {
   content: string;
+  onOptionReply?: OptionReply;
+  optionsDisabled?: boolean;
   /**
    * Attachments associated with the surrounding entity (comment / issue body /
    * chat message). Inline `<img>` and file-card URLs matching one of these get
@@ -559,6 +567,8 @@ export interface RichContentProps {
 
 export const RichContent = memo(function RichContent({
   content,
+  onOptionReply,
+  optionsDisabled,
   attachments,
   density = "document",
   phase = "settled",
@@ -587,6 +597,8 @@ export const RichContent = memo(function RichContent({
   const tableSource = useMemo(() => ({ source: content, rendered: processed }), [content, processed]);
 
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const replyContext = useMemo(() => ({ send: phase === "settled" ? onOptionReply : undefined, disabled: optionsDisabled }),
+    [phase, onOptionReply, optionsDisabled]);
   const hover = useLinkHover(wrapperRef);
 
   // Memoize the react-markdown subtree on its only real inputs. Unrelated
@@ -627,7 +639,9 @@ export const RichContent = memo(function RichContent({
           className,
         )}
       >
-        {markdown}
+        <OptionReplyContext.Provider value={replyContext}>
+          {markdown}
+        </OptionReplyContext.Provider>
         <LinkHoverCard {...hover} />
       </div>
     </AttachmentDownloadProvider>

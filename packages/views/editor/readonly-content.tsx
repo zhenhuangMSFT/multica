@@ -17,8 +17,10 @@
 import { memo } from "react";
 import type { Attachment } from "@multica/core/types";
 import { RichContent } from "../rich-content";
+import type { OptionReply } from "../rich-content/reply-options";
 
 interface ReadonlyContentProps {
+  onOptionReply?: OptionReply;
   content: string;
   className?: string;
   /**
@@ -33,10 +35,12 @@ export const ReadonlyContent = memo(function ReadonlyContent({
   content,
   className,
   attachments,
+  onOptionReply,
 }: ReadonlyContentProps) {
   return (
     <RichContent
       content={content}
+      onOptionReply={onOptionReply}
       attachments={attachments}
       density="document"
       phase="settled"

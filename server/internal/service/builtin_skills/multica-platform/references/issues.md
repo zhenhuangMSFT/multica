@@ -369,6 +369,21 @@ Read each sub-issue's description before promoting and only promote items whose
 stated dependencies are met; if a description conflicts with the parent's
 breakdown, leave it `backlog` and comment to confirm first.
 
+## Asking for a choice
+
+When asking the reader to choose, put the question and tradeoffs in prose. In an agent comment or chat answer, a closed `options` fence offers 2–6 replies, one short, distinct plain-text label per line (at most 120 characters each). Example:
+
+````markdown
+Which report should I prepare?
+
+```options
+Summary report
+Detailed report
+```
+````
+
+Clicking a button posts its visible label as the user's reply in that thread or chat. There is no hidden command, URL or submit-on-render behavior. Other clients can read the labels and reply normally. Use a regular list when no decision is needed.
+
 ## Charts and files in a comment
 
 Where content goes decides how it shows:
