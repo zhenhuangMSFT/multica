@@ -888,6 +888,9 @@ func buildMetaSkillContentSlim(provider string, ctx TaskContextForEnv) string {
 		writeAvailableCommands(&b, ctx)
 	}
 	writeIssueBodyFormatting(&b)
+	if kind == kindIssue || kind == kindChat {
+		b.WriteString("## Asking for a choice\n\nWhen asking the user to choose, explain any tradeoffs first, then put 2–6 distinct short plain-text replies (one per line, no bullets, links or markup) in a closed Markdown fence tagged `options`. Each button sends its exact visible text as the user's reply. Use ordinary lists for information, not decisions.\n\n")
+	}
 
 	if kind == kindIssue {
 		writeCommentFormatting(&b)

@@ -125,6 +125,7 @@ import {
 } from "./deliverables/deliverable-details";
 import { collectDeliverableFiles } from "@multica/core/attachments/deliverables";
 import { AttachmentVersionsProvider } from "./deliverables/attachment-versions";
+import { OptionSelectionScope } from "../../rich-content/reply-options";
 import { useQuery } from "@tanstack/react-query";
 import { useAuthStore } from "@multica/core/auth";
 import { useWorkspacePaths } from "@multica/core/paths";
@@ -3902,7 +3903,9 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
       describeItem={describeDeliverable}
       onOpenOverview={openOverviewFromViewer}
     >
-      <AttachmentVersionsProvider files={deliverableFiles}>{layout}</AttachmentVersionsProvider>
+      <AttachmentVersionsProvider files={deliverableFiles}>
+        <OptionSelectionScope key={`${user?.id}:${id}`}>{layout}</OptionSelectionScope>
+      </AttachmentVersionsProvider>
       <DeliverablesOverview
         open={overview.open}
         onClose={closeOverview}

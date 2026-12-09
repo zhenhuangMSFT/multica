@@ -1,4 +1,9 @@
 {
+  "reply_options": {
+    "sending": "正在发送…",
+    "failed": "回复未发送，请重试。",
+    "sent": "已发送：{{option}}"
+  },
   "bubble_menu": {
     "bold": "加粗",
     "italic": "斜体",

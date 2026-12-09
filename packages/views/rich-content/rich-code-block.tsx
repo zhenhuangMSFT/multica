@@ -42,6 +42,11 @@ import {
 } from "../editor/html-block-preview";
 import { highlightCode } from "../editor/syntax-highlight";
 import { LazyRichBlock } from "./lazy-rich-block";
+import { parseReplyOptions } from "./reply-options";
+
+export function getReplyOptions(language: string | undefined, closed: boolean, body: string) {
+  return language === "options" && closed ? parseReplyOptions(body) : null;
+}
 
 /**
  * Languages that may become a rich block. Anything else — including unknown
