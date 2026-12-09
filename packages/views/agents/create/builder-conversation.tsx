@@ -201,6 +201,8 @@ export function BuilderConversation({
         <ChatMessageList
           messages={messages}
           pendingTask={pendingTask}
+          onQuickAction={(action) => onSend(action.prompt)}
+          quickActionsDisabled={!runtimeOnline || pending}
           availability={runtimeOnline ? "online" : "offline"}
           // Applies to the live stream as well as history, which is what keeps
           // the half-written JSON block off the screen mid-reply.

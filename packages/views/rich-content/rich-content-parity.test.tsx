@@ -29,10 +29,11 @@ vi.mock("../issues/hooks", () => ({
 vi.mock("../i18n", async () => {
   const editor = (await import("../locales/en/editor.json")).default;
   const chat = (await import("../locales/en/chat.json")).default;
+  const agents = (await import("../locales/en/agents.json")).default;
   return {
     useT: (ns?: string) => ({
       t: (select: (bundle: Record<string, unknown>) => string) =>
-        select((ns === "chat" ? chat : editor) as Record<string, unknown>),
+        select((ns === "chat" ? chat : ns === "agents" ? agents : editor) as Record<string, unknown>),
     }),
     useTimeAgo: () => "just now",
   };
@@ -126,6 +127,9 @@ Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
 });
 
 import { ReadonlyContent } from "../editor/readonly-content";
+import { OptionSelectionScope } from "./reply-options";
+import { BuilderConversation } from "../agents/create/builder-conversation";
+vi.mock("../chat/components/chat-input", () => ({ ChatInput: () => null }));
 import { ChatMessageList } from "../chat/components/chat-message-list";
 import { taskMessagesOptions } from "@multica/core/chat/queries";
 
@@ -217,6 +221,23 @@ async function expectMermaidRendered(container: HTMLElement) {
 describe("agent-proposed replies", () => {
   const body = "Which version?\n\n```options\nKeep this version\nUse the previous version\n```";
 
+  it("sends the normalized Builder choice only when online and idle", () => {
+    const client = makeClient();
+    const send = vi.fn().mockResolvedValue(true);
+    const props = { sessionId: "build", messages: [assistantMessage(body.replace("Keep this", "Keep  this"))] as never,
+      loading: false, onSend: send, onStop: vi.fn(), restoreDraftRequest: null, onRestoreDraftApplied: vi.fn(), error: null };
+    const builder = (runtimeOnline: boolean, pendingTask?: { task_id: string }) => withClient(
+      <BuilderConversation {...props} runtimeOnline={runtimeOnline} pendingTask={pendingTask} />, client);
+    const { rerender } = render(builder(false));
+    const choice = () => screen.getByRole("button", { name: "Keep this version" });
+    expect(choice()).toBeDisabled();
+    rerender(builder(true, { task_id: TASK_ID }));
+    expect(choice()).toBeDisabled();
+    rerender(builder(true));
+    fireEvent.click(choice());
+    expect(send.mock.calls).toEqual([["Keep this version"]]);
+  });
+
   it("submits the visible chat choice from the settled answer, not the user row or transcript", async () => {
     const client = makeClient();
     seedTimeline(client, body);
@@ -242,8 +263,21 @@ describe("agent-proposed replies", () => {
     expect(reply.mock.calls).toEqual([["Use the previous version"], ["Use the previous version"]]);
   });
 
+  it("locks only the selected block, even for identical choices in the same or another proposal", async () => {
+    const reply = vi.fn().mockResolvedValue(true);
+    render(<OptionSelectionScope>
+      <ReadonlyContent content={`${body}\n\n${body}`} proposalId="first" onOptionReply={reply} />
+      <ReadonlyContent content={body} proposalId="second" onOptionReply={reply} />
+    </OptionSelectionScope>);
+    const [first, nextBlock, nextProposal] = screen.getAllByRole("button", { name: "Keep this version" });
+    fireEvent.click(first!);
+    await waitFor(() => expect(first).toBeDisabled());
+    expect(nextBlock).toBeEnabled();
+    expect(nextProposal).toBeEnabled();
+  });
+
   it.each([body.slice(0, -3), body.replace("options", "options-extra"), body.replace("Keep this version", "<b>Hidden</b>"),
-    body.replace("Keep this version", "Use the previous version")])("leaves malformed choice fences as code: %s", (content) => {
+    body.replace("Keep this version", "Use   the previous version")])("leaves malformed choice fences as code: %s", (content) => {
     const { container } = render(<ReadonlyContent content={content} onOptionReply={vi.fn()} />);
     expect(container.querySelector("pre code")).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Use the previous version" })).toBeNull();

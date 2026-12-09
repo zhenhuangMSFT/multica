@@ -21,6 +21,7 @@ import type { OptionReply } from "../rich-content/reply-options";
 
 interface ReadonlyContentProps {
   onOptionReply?: OptionReply;
+  proposalId?: string;
   content: string;
   className?: string;
   /**
@@ -36,11 +37,13 @@ export const ReadonlyContent = memo(function ReadonlyContent({
   className,
   attachments,
   onOptionReply,
+  proposalId,
 }: ReadonlyContentProps) {
   return (
     <RichContent
       content={content}
       onOptionReply={onOptionReply}
+      proposalId={proposalId}
       attachments={attachments}
       density="document"
       phase="settled"

@@ -451,10 +451,11 @@ function readFencedCodeChild(children: ReactNode): {
 function RichPre({ children }: RichPreProps) {
   const { language, offset } = readFencedCodeChild(children);
   const isFenceClosed = useClosedFence(offset) != null;
-  const { send, disabled } = useContext(OptionReplyContext);
+  const { send, disabled, proposalId } = useContext(OptionReplyContext);
   const body = getTextContent(children);
   const options = send && getReplyOptions(language, isFenceClosed, body);
-  if (options) return <ReplyOptions key={body} options={options} onReply={send} disabled={disabled} />;
+  if (options) return <ReplyOptions key={body} options={options} onReply={send} disabled={disabled}
+    blockKey={proposalId && JSON.stringify([proposalId, offset, options])} />;
 
   // Upgraded fences escape the <pre><code> envelope entirely. An OPEN
   // mermaid/html fence deliberately falls through to the normal code shell, so
@@ -544,6 +545,7 @@ const REHYPE_PLUGINS = [
 export interface RichContentProps {
   content: string;
   onOptionReply?: OptionReply;
+  proposalId?: string;
   optionsDisabled?: boolean;
   /**
    * Attachments associated with the surrounding entity (comment / issue body /
@@ -568,6 +570,7 @@ export interface RichContentProps {
 export const RichContent = memo(function RichContent({
   content,
   onOptionReply,
+  proposalId,
   optionsDisabled,
   attachments,
   density = "document",
@@ -597,8 +600,8 @@ export const RichContent = memo(function RichContent({
   const tableSource = useMemo(() => ({ source: content, rendered: processed }), [content, processed]);
 
   const wrapperRef = useRef<HTMLDivElement>(null);
-  const replyContext = useMemo(() => ({ send: phase === "settled" ? onOptionReply : undefined, disabled: optionsDisabled }),
-    [phase, onOptionReply, optionsDisabled]);
+  const replyContext = useMemo(() => ({ send: phase === "settled" ? onOptionReply : undefined, disabled: optionsDisabled, proposalId }),
+    [phase, onOptionReply, optionsDisabled, proposalId]);
   const hover = useLinkHover(wrapperRef);
 
   // Memoize the react-markdown subtree on its only real inputs. Unrelated

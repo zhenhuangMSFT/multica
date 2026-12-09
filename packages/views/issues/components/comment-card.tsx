@@ -3,6 +3,8 @@
 import { Fragment, memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, ChevronRight, CornerUpLeft, ListChevronsDownUp, Copy, Link2, Loader2, MessageSquarePlus, MoreHorizontal, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { useQueryClient } from "@tanstack/react-query";
+import { issueTasksOptions } from "@multica/core/issues/queries";
 import { Card } from "@multica/ui/components/ui/card";
 import { Button, buttonVariants } from "@multica/ui/components/ui/button";
 import {
@@ -42,14 +44,14 @@ import { SteerBadge, SteerReceipts } from "./steer-receipts";
 import type { AgentTask, TimelineEntry, Attachment } from "@multica/core/types";
 import { contentReferencesAttachment } from "@multica/core/types";
 import { isDeletedComment } from "@multica/core/issues/comment-deletion";
-import { commentSupplementReceipts, isSupplementInFlight } from "@multica/core/issues/run-steering";
+import { agentRunState, commentSupplementReceipts, isSupplementInFlight, recipientRouting, resolveRecipientAction } from "@multica/core/issues/run-steering";
 import { useConfigStore } from "@multica/core/config";
 import {
   orderStandaloneAttachments,
   selectStandaloneAttachments,
   standaloneAttachmentGroup,
 } from "@multica/core/attachments/image-sequence";
-import { useCommentCollapseStore, useCommentDraftStore } from "@multica/core/issues/stores";
+import { useCommentCollapseStore, useCommentComposerStore, useCommentDraftStore } from "@multica/core/issues/stores";
 import { useT } from "../../i18n";
 import { CommentsFoldBar } from "./resolved-thread-bar";
 import { deriveThreadResolution } from "./thread-utils";
@@ -899,7 +901,7 @@ function CommentRow({
           <div tabIndex={currentUserId ? 0 : undefined} role="group"
             aria-label={t(($) => $.reply.annotations.source_label, { name: entry.actor_name || getActorName(entry.actor_type, entry.actor_id) })}
             data-comment-content={entry.id} className="pl-12 pr-4 max-md:pl-3 max-md:pr-3 text-body leading-relaxed text-foreground">
-            <ReadonlyContent content={entry.content ?? ""} attachments={entry.attachments}
+            <ReadonlyContent content={entry.content ?? ""} attachments={entry.attachments} proposalId={entry.id}
               onOptionReply={currentUserId && entry.actor_type === "agent" ? (text) => onReply(entry.id, text) : undefined} />
           </div>
           <AttachmentList attachments={entry.attachments} content={entry.content} className="mt-1.5 pl-12 pr-4 max-md:pl-3 max-md:pr-3" />
@@ -1061,6 +1063,21 @@ function CommentCardImpl({
     (task: AgentTask) => runs.some((run) => run.task.id === task.id),
     [runs],
   );
+  const queryClient = useQueryClient();
+  const replyToOption = async (parentId: string, text: string) => {
+    if (!runs.length || useCommentComposerStore.getState().runningAgentReply === "after_run") return onReply(parentId, text);
+    const [preview, tasks] = await Promise.all([
+      api.previewCommentTriggers(issueId, text, parentId),
+      queryClient.fetchQuery({ ...issueTasksOptions(issueId), staleTime: 0 }),
+    ]);
+    const { steerTaskIds } = recipientRouting(preview.agents.map(({ id: agentId }) => {
+      const state = agentRunState(tasks, agentId);
+      const action = resolveRecipientAction(state, undefined, { canSteer: true, canRestart: false,
+        steerByDefault: state.kind === "running" && steerThreadRunByDefault(state.task) });
+      return { agentId, state, action };
+    }));
+    return onReply(parentId, text, undefined, undefined, steerTaskIds.length ? steerTaskIds : undefined);
+  };
 
   const allNestedReplies = replies;
   // What the thread shows. Tombstones are excluded from display and counts but
@@ -1082,7 +1099,7 @@ function CommentCardImpl({
     <AgentRunComment key={row.run.task.id} run={row.run} entering={enteringRunIds?.has(row.run.task.id)}
       replyTo={row.replyTo && <ReplyToQuote entry={row.replyTo} onJump={onJumpToComment} />}
       commentProps={row.reply ? {
-        issueId, entry: row.reply, replies: [], currentUserId, canModerate, onReply, onEdit, onDelete,
+        issueId, entry: row.reply, replies: [], currentUserId, canModerate, onReply: replyToOption, onEdit, onDelete,
         onToggleReaction, onCreateSubIssue, onResolveToggle, onCopyLink, highlightedCommentId, enteringRunIds,
       } : undefined} />
   ) : renderReply(row);
@@ -1101,7 +1118,7 @@ function CommentCardImpl({
         >
           <CommentRow
             issueId={issueId}
-            onReply={onReply}
+            onReply={replyToOption}
             entry={reply}
             runHeader={renderRuns(reply.id, "header")}
             runMetadata={renderRuns(reply.id)}
@@ -1436,8 +1453,8 @@ function CommentCardImpl({
                 <div tabIndex={currentUserId ? 0 : undefined} role="group"
             aria-label={t(($) => $.reply.annotations.source_label, { name: entry.actor_name || getActorName(entry.actor_type, entry.actor_id) })}
             data-comment-content={entry.id} className="pl-8 max-md:pl-0 text-body leading-relaxed text-foreground">
-                  <ReadonlyContent content={entry.content ?? ""} attachments={entry.attachments}
-                    onOptionReply={currentUserId && entry.actor_type === "agent" ? (text) => onReply(entry.id, text) : undefined} />
+                  <ReadonlyContent content={entry.content ?? ""} attachments={entry.attachments} proposalId={entry.id}
+                    onOptionReply={currentUserId && entry.actor_type === "agent" ? (text) => replyToOption(entry.id, text) : undefined} />
                 </div>
                 <AttachmentList attachments={entry.attachments} content={entry.content} className="mt-1.5 pl-8 max-md:pl-0" />
                 <div className="pl-8 max-md:pl-0">

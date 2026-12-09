@@ -53,7 +53,7 @@ test("a reply steers the thread agent's running turn and shows its receipt", asy
       localStorage.setItem("multica:chat:isOpen", "false");
     }, api.getToken());
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.goto(`/${workspace.slug}/issues/${issue.id}`, { waitUntil: "domcontentloaded" });
+    await page.goto(`/${workspace.slug}/issues/${issue.identifier}`, { waitUntil: "domcontentloaded" });
     await expect(page.locator(`[data-run-id="${turnId}"]`)).toBeVisible({ timeout: 45_000 });
 
     const shell = page.getByTestId("reply-composer-shell").first();
@@ -85,9 +85,19 @@ test("a reply steers the thread agent's running turn and shows its receipt", asy
     await page.screenshot({ path: testInfo.outputPath("steer-sent.png") });
 
     await db.query(`UPDATE task_supplement SET status = 'delivered', delivered_at = now() WHERE comment_id = $1`, [reply.id]);
+    const proposal = await db.query(`INSERT INTO comment (workspace_id, issue_id, author_type, author_id, content, parent_id, source_task_id)
+      VALUES ($1, $2, 'agent', $3, $4, $5, $6) RETURNING id`, [workspace.id, issue.id, agentId,
+      "Which version?\n\n```options\nWeb only\nWeb and desktop\n```", rootId, turnId]);
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect(page.getByText("Read by Lambda")).toBeVisible({ timeout: 30_000 });
     await page.screenshot({ path: testInfo.outputPath("steer-delivered.png") });
+    const selected = page.waitForResponse((res) => res.request().method() === "POST" && res.url().endsWith(`/api/issues/${issue.id}/comments`));
+    await page.getByRole("button", { name: "Web only" }).click();
+    const selection = await selected;
+    expect(selection.status()).toBe(201);
+    expect(await selection.json()).toMatchObject({ parent_id: proposal.rows[0].id, content: "Web only",
+      supplements: [expect.objectContaining({ task_id: turnId, agent_id: agentId, status: "pending" })] });
+    expect((await db.query("SELECT id FROM agent_task_queue WHERE issue_id = $1", [issue.id])).rows).toEqual([{ id: turnId }]);
   } finally {
     await api.cleanup();
     if (agentId) await db.query(`DELETE FROM agent_task_queue WHERE agent_id = $1`, [agentId]);

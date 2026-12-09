@@ -43,16 +43,36 @@ test("clicking an agent option posts the visible text to the proposing comment",
     VALUES ($1, $2, 'agent', $3, $4, $5) RETURNING id`, [workspace.id, issue.id, agentId,
     content, root.rows[0].id]);
 
-  await page.goto(`/${workspace.slug}/issues/${issue.id}`, { waitUntil: "domcontentloaded" });
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.goto(`/${workspace.slug}/issues/${issue.identifier}`, { waitUntil: "domcontentloaded" });
   const choice = page.getByRole("button", { name: "Summary report", exact: true });
   await expect(choice).toBeVisible({ timeout: 45_000 });
   await choice.locator('xpath=ancestor::*[@data-comment-content]').screenshot({ path: testInfo.outputPath("choices.png") });
   const posted = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith(`/api/issues/${issue.id}/comments`));
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(`**/api/issues/${issue.id}/comments`, async (route) => {
+    if (route.request().method() === "POST") await gate;
+    await route.continue();
+  });
   await choice.click();
+  try {
+    await page.getByRole("button", { name: "Collapse thread" }).press("Enter");
+    await expect(choice).toHaveCount(0);
+    await page.getByRole("button", { name: "Expand thread" }).press("Enter");
+    await expect(choice).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Detailed report" })).toBeDisabled();
+  } finally {
+    release();
+  }
   const response = await posted;
   expect(response.status()).toBe(201);
   const reply = await response.json();
   expect(reply).toMatchObject({ content: "Summary report", parent_id: proposal.rows[0].id, author_type: "member" });
+  await page.getByRole("button", { name: "Collapse thread" }).press("Enter");
+  await page.getByRole("button", { name: "Expand thread" }).press("Enter");
+  await expect(choice).toBeDisabled();
+  await expect(page.getByText("Sent: Summary report", { exact: true })).toBeVisible();
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(page.locator(`[data-comment-content="${reply.id}"]`)).toHaveText("Summary report");
 });
