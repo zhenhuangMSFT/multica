@@ -1,4 +1,28 @@
 {
+  "decisions": {
+    "title": "Décisions",
+    "pending": "À décider",
+    "answered": "Répondues",
+    "scope": "Demandes de décision qui vous sont adressées dans cet espace de travail. Les réponses ne changent pas le statut des tâches et ne fusionnent ni ne déploient. Les règles de réveil existantes peuvent lancer des exécutions.",
+    "request": "Me demander une décision",
+    "issue": "Numéro ou ID de la tâche",
+    "question": "Question",
+    "go_nogo": "Accord / refus",
+    "go": "Accord",
+    "no_go": "Refus",
+    "input": "Avis",
+    "note": "Note (facultative)",
+    "submit": "Envoyer l'avis",
+    "request_help": "Une décision par tâche. Pour une décision suivante, créez une nouvelle tâche.",
+    "requested": "Décision demandée.",
+    "empty": "Aucune décision ne nécessite votre réponse.",
+    "empty_answered": "Aucune décision répondue.",
+    "loading": "Chargement des décisions...",
+    "refresh": "Actualiser",
+    "retry": "Réessayer",
+    "load_more": "Afficher plus",
+    "unsupported": "Ce type de décision n'est pas pris en charge. Ouvrez la tâche pour répondre."
+  },
   "page": {
     "title": "Boîte de réception",
     "back": "Boîte de réception"

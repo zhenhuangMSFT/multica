@@ -1,4 +1,28 @@
 {
+  "decisions": {
+    "title": "Decisions",
+    "pending": "Needs my decision",
+    "answered": "Answered",
+    "scope": "Decision requests addressed to you in this workspace. Answers do not change issue status, merge, or deploy. Existing issue wakeups may start runs.",
+    "request": "Request my decision",
+    "issue": "Issue identifier or ID",
+    "question": "Question",
+    "go_nogo": "Go / no-go",
+    "go": "Go",
+    "no_go": "No-go",
+    "input": "Input",
+    "note": "Note (optional)",
+    "submit": "Submit input",
+    "request_help": "One decision per issue. For a follow-up decision, use a new issue.",
+    "requested": "Decision requested.",
+    "empty": "No decisions need your response.",
+    "empty_answered": "No answered decisions.",
+    "loading": "Loading decisions...",
+    "refresh": "Refresh",
+    "retry": "Retry",
+    "load_more": "Load more",
+    "unsupported": "This decision type is not supported. Open the issue to respond."
+  },
   "page": {
     "title": "Inbox",
     "back": "Inbox"
