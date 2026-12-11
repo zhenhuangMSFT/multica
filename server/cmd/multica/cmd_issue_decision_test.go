@@ -1,0 +1,65 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+)
+
+func decisionTestCmd() *cobra.Command {
+	cmd := &cobra.Command{}
+	cmd.Flags().String("owner", "", "")
+	cmd.Flags().String("kind", "go_nogo", "")
+	cmd.Flags().String("question", "", "")
+	cmd.Flags().String("question-file", "", "")
+	cmd.Flags().String("output", "json", "")
+	return cmd
+}
+
+func TestRunIssueDecisionRequest(t *testing.T) {
+	var body map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/issues/" + testIssueUUID:
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": testIssueUUID, "identifier": "TEST-1", "title": "Ship"})
+		case "POST /api/issues/" + testIssueUUID + "/decision":
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "decision-1", "state": "pending", "owner_id": "member-1", "question": body["question"]})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+	t.Setenv("MULTICA_TOKEN", "test-token")
+	cmd := decisionTestCmd()
+	_ = cmd.Flags().Set("question", "  Proceed?  ")
+	_ = cmd.Flags().Set("owner", "member-1")
+	out, err := captureStdout(t, func() error { return runIssueDecisionRequest(cmd, []string{testIssueUUID}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body["question"] != "Proceed?" || body["kind"] != "go_nogo" || body["owner_id"] != "member-1" || !strings.Contains(out, "decision-1") {
+		t.Fatalf("body=%v output=%s", body, out)
+	}
+}
+
+func TestRunIssueDecisionRequestValidatesBeforeSending(t *testing.T) {
+	for _, kind := range []string{"go_nogo", "future"} {
+		cmd := decisionTestCmd()
+		_ = cmd.Flags().Set("kind", kind)
+		if kind == "future" {
+			_ = cmd.Flags().Set("question", "Q")
+		}
+		if err := runIssueDecisionRequest(cmd, []string{testIssueUUID}); err == nil {
+			t.Fatal("invalid request accepted")
+		}
+	}
+}

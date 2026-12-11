@@ -1,0 +1,45 @@
+// @vitest-environment node
+import { afterEach, expect, it, vi } from "vitest";
+import { ApiClient } from "./client";
+
+afterEach(() => vi.unstubAllGlobals());
+
+const decision = {
+  id: "decision-1", issue_id: "issue-1", identifier: "TEST-1", title: "Ship",
+  owner_id: "member-1", question: "Proceed?", kind: "go_nogo", state: "pending",
+  requested_at: "2026-12-11T00:00:00Z", requested_by: "agent:agent-1",
+};
+
+it("preserves pagination and safely disables future decision kinds", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    items: [{ ...decision, kind: "future" }], next_cursor: "50",
+  })));
+  vi.stubGlobal("fetch", fetchMock);
+  const result = await new ApiClient("https://example.test").listDecisions("pending", "12");
+  expect(fetchMock.mock.calls[0]?.[0]).toContain("/api/decisions?state=pending&after=12");
+  expect(result.items[0]?.kind).toBe("unknown");
+  expect(result.next_cursor).toBe("50");
+});
+
+it("rejects malformed lists instead of claiming there are no decisions", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ items: "invalid" }))));
+  await expect(new ApiClient("https://example.test").listDecisions("pending")).rejects.toThrow("Invalid decision list");
+});
+
+it("sends the decision identity and input without changing issue status", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...decision, state: "answered", answer: "go" })));
+  vi.stubGlobal("fetch", fetchMock);
+  await new ApiClient("https://example.test").answerDecision({ issueId: "issue-1", decisionId: "decision-1", answer: "go", note: "Only staging" });
+  expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body)).toEqual({
+    decision_id: "decision-1", answer: "go", note: "Only staging",
+  });
+});
+
+it("surfaces unverified writes rather than replaying them", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(new Response("{}"));
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(new ApiClient("https://example.test").requestDecision({
+    issueId: "TEST-1", question: "Proceed?", kind: "go_nogo",
+  })).rejects.toThrow("Refresh before retrying");
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});

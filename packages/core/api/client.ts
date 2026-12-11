@@ -1,4 +1,5 @@
 import type { ZodType } from "zod";
+import { DecisionSchema, DecisionPageSchema, type Decision, type DecisionPage, type DecisionState, type RequestDecision, type AnswerDecision } from "../decisions/schema";
 import type { IssueWakeup, IssueWakeupInput, IssueWakeupSummaryRow, PausedWakeup, SystemWakeup, WakeupRun, WorkspaceSystemWakeup } from "../types/issue-wakeup";
 import type { WorkspaceWakeupPage, WorkspaceWakeupFilters } from "../types/issue-wakeup";
 import { WorkspaceWakeupPageSchema, IssueWakeupSchema, IssueWakeupSummaryRowSchema, PausedWakeupSchema, SystemWakeupSchema, WakeupRunSchema, WorkspaceSystemWakeupSchema } from "./schemas";
@@ -771,6 +772,35 @@ function isReplayableBody(body: BodyInit | null | undefined): boolean {
 }
 
 export class ApiClient {
+  async listDecisions(state: DecisionState, after = ""): Promise<DecisionPage> {
+    const query = new URLSearchParams({ state });
+    if (after) query.set("after", after);
+    const raw = await this.fetch<unknown>(`/api/decisions?${query}`);
+    const parsed = parseWithFallback(raw, DecisionPageSchema.nullable(), null, { endpoint: "GET /api/decisions" });
+    if (!parsed) throw new Error("Invalid decision list response");
+    return parsed;
+  }
+
+  async requestDecision(data: RequestDecision): Promise<Decision> {
+    const raw = await this.fetch<unknown>(`/api/issues/${encodeURIComponent(data.issueId)}/decision`, {
+      method: "POST",
+      body: JSON.stringify({ owner_id: data.ownerId, question: data.question, kind: data.kind }),
+    });
+    const parsed = parseWithFallback(raw, DecisionSchema.nullable(), null, { endpoint: "POST /api/issues/{id}/decision" });
+    if (!parsed) throw new Error("Decision request was sent but its response could not be verified. Refresh before retrying.");
+    return parsed;
+  }
+
+  async answerDecision(data: AnswerDecision): Promise<Decision> {
+    const raw = await this.fetch<unknown>(`/api/issues/${encodeURIComponent(data.issueId)}/decision/respond`, {
+      method: "POST",
+      body: JSON.stringify({ decision_id: data.decisionId, answer: data.answer, note: data.note }),
+    });
+    const parsed = parseWithFallback(raw, DecisionSchema.nullable(), null, { endpoint: "POST /api/issues/{id}/decision/respond" });
+    if (!parsed) throw new Error("Decision response was sent but could not be verified. Refresh before retrying.");
+    return parsed;
+  }
+
   private baseUrl: string;
   private token: string | null = null;
   private logger: Logger;

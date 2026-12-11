@@ -1,4 +1,28 @@
 {
+  "decisions": {
+    "title": "决策",
+    "pending": "待我决策",
+    "answered": "已答复",
+    "scope": "此工作区中需要你答复的决策请求。答复不会更改任务状态、合并或部署。已有的任务唤醒规则可能启动运行。",
+    "request": "请求我决策",
+    "issue": "任务编号或 ID",
+    "question": "问题",
+    "go_nogo": "同意 / 不同意",
+    "go": "同意",
+    "no_go": "不同意",
+    "input": "提供意见",
+    "note": "备注（可选）",
+    "submit": "提交意见",
+    "request_help": "每个任务对应一次决策。后续决策请新建任务。",
+    "requested": "已请求决策。",
+    "empty": "没有需要你答复的决策。",
+    "empty_answered": "暂无已答复的决策。",
+    "loading": "正在加载决策...",
+    "refresh": "刷新",
+    "retry": "重试",
+    "load_more": "加载更多",
+    "unsupported": "暂不支持此决策类型。请打开任务答复。"
+  },
   "page": {
     "title": "收件箱",
     "back": "收件箱"
