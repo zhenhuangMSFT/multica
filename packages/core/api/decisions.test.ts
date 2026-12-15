@@ -21,6 +21,23 @@ it("preserves pagination and safely disables future decision kinds", async () =>
   expect(result.next_cursor).toBe("50");
 });
 
+it("preserves ordered choices and isolates malformed option lists", async () => {
+  const choice = { ...decision, kind: "choice" };
+  const options = ["Pilot, internal", "Wait"];
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ...choice, options })))
+    .mockResolvedValueOnce(new Response(JSON.stringify({
+      items: [{ ...choice, options }, { ...choice, id: "bad", options: ["Wait", "Wait"] }], next_cursor: "",
+    })));
+  vi.stubGlobal("fetch", fetchMock);
+  const client = new ApiClient("https://example.test");
+  await client.requestDecision({ issueId: "TEST-1", question: "Which?", kind: "choice", options });
+  expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body).options).toEqual(options);
+  const result = await client.listDecisions("pending");
+  expect(result.items[0]?.options).toEqual(options);
+  expect(result.items[1]?.options).toBeUndefined();
+});
+
 it("rejects malformed lists instead of claiming there are no decisions", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ items: "invalid" }))));
   await expect(new ApiClient("https://example.test").listDecisions("pending")).rejects.toThrow("Invalid decision list");

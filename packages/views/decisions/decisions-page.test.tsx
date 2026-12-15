@@ -74,6 +74,26 @@ it("shows decision context and preserves a blocked continuation receipt after th
   expect(screen.getByRole("link", { name: "Open issue" })).toHaveAttribute("href", "/acme/issues/issue-1");
 });
 
+it("requires an explicit choice and sends only the final selection with the note", async () => {
+  const choice = { ...decision, kind: "choice", options: ["Internal", "Partners", "Everyone"], recommendation: "Internal" } satisfies Decision;
+  vi.spyOn(api, "listDecisions").mockResolvedValue({ items: [choice], next_cursor: "" });
+  const write = vi.spyOn(api, "answerDecision").mockClear().mockResolvedValue({ ...choice, state: "answered", answer: "Partners" });
+  renderPage();
+  const group = await screen.findByRole("group", { name: "Choose one option" });
+  const submit = screen.getByRole("button", { name: "Submit choice" });
+  expect(submit).toBeDisabled();
+  const first = within(group).getByRole("radio", { name: "Internal" });
+  expect(first).not.toBeChecked();
+  fireEvent.click(first);
+  fireEvent.click(within(group).getByRole("radio", { name: "Partners" }));
+  expect(first).not.toBeChecked();
+  expect(write).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("Note (optional)"), { target: { value: "Pilot only" } });
+  fireEvent.click(submit);
+  await screen.findByText("Decision saved with a receipt on the issue.");
+  expect(write).toHaveBeenCalledWith({ issueId: "issue-1", decisionId: "decision-1", answer: "Partners", note: "Pilot only" });
+});
+
 it("requires input and disables actions while the response is pending", async () => {
   vi.spyOn(api, "listDecisions").mockResolvedValue({ items: [{ ...decision, kind: "input" }], next_cursor: "" });
   let resolve!: (value: Decision) => void;
@@ -139,8 +159,8 @@ it("requests a decision for myself and clears only a confirmed request", async (
   expect(screen.getByLabelText("Question")).toHaveValue("");
 });
 
-it("does not substitute approval buttons for an unknown decision kind", async () => {
-  vi.spyOn(api, "listDecisions").mockResolvedValue({ items: [{ ...decision, kind: "unknown" }], next_cursor: "" });
+it.each(["unknown", "choice"] as const)("does not substitute approval buttons for %s without options", async (kind) => {
+  vi.spyOn(api, "listDecisions").mockResolvedValue({ items: [{ ...decision, kind }], next_cursor: "" });
   renderPage();
   const card = (await screen.findByText(decision.question)).closest("article")!;
   expect(within(card).queryByRole("button")).not.toBeInTheDocument();

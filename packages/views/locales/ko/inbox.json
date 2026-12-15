@@ -14,6 +14,8 @@
     "issue": "태스크 번호 또는 ID",
     "question": "질문",
     "go_nogo": "승인 / 거절",
+    "choose_option": "하나를 선택하세요",
+    "submit_choice": "선택 제출",
     "go": "승인",
     "no_go": "거절",
     "input": "의견",

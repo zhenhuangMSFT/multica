@@ -14,6 +14,8 @@
     "issue": "任务编号或 ID",
     "question": "问题",
     "go_nogo": "同意 / 不同意",
+    "choose_option": "请选择一项",
+    "submit_choice": "提交选择",
     "go": "同意",
     "no_go": "不同意",
     "input": "提供意见",

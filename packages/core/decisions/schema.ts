@@ -8,7 +8,10 @@ export const DecisionSchema = z.object({
   title: z.string(),
   owner_id: z.string().min(1),
   question: z.string().min(1),
-  kind: z.enum(["go_nogo", "input", "unknown"]).catch("unknown"),
+  kind: z.enum(["go_nogo", "input", "choice", "unknown"]).catch("unknown"),
+  options: z.array(z.string().trim().min(1)).min(2).max(10)
+    .refine((labels) => new Set(labels.map((label) => label.toLowerCase())).size === labels.length)
+    .optional().catch(undefined),
   state: z.enum(["pending", "answered", "unknown"]).catch("unknown"),
   requested_at: z.string(),
   requested_by: z.string(),
@@ -29,13 +32,14 @@ export const DecisionPageSchema = z.object({
 export type Decision = z.infer<typeof DecisionSchema>;
 export type DecisionPage = z.infer<typeof DecisionPageSchema>;
 export type DecisionState = "pending" | "answered";
-export type DecisionKind = "go_nogo" | "input";
+export type DecisionKind = "go_nogo" | "input" | "choice";
 
 export interface RequestDecision {
   issueId: string;
   ownerId?: string;
   question: string;
   kind: DecisionKind;
+  options?: string[];
   context?: string;
   recommendation?: string;
   consequences?: string;

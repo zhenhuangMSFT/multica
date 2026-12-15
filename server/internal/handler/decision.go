@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ type DecisionResponse struct {
 	OwnerID         string                  `json:"owner_id"`
 	Question        string                  `json:"question"`
 	Kind            string                  `json:"kind"`
+	Options         []string                `json:"options,omitempty"`
 	State           string                  `json:"state"`
 	RequestedAt     string                  `json:"requested_at"`
 	RequestedBy     string                  `json:"requested_by"`
@@ -43,8 +45,13 @@ func decisionFromMetadata(issueID, identifier, title string, metadata map[string
 		value, _ := metadata["decision."+key].(string)
 		return value
 	}
+	var options []string
+	if text("kind") == "choice" && text("options") != "" {
+		options = strings.Split(text("options"), "\n")
+	}
 	return DecisionResponse{
-		ID: text("id"), IssueID: issueID, Identifier: identifier, Title: title,
+		Options: options,
+		ID:      text("id"), IssueID: issueID, Identifier: identifier, Title: title,
 		OwnerID: text("owner_id"), Question: text("question"), Kind: text("kind"),
 		State: text("state"), RequestedAt: text("requested_at"), RequestedBy: text("requested_by"),
 		Answer: text("answer"), Note: text("note"), RespondedAt: text("responded_at"),
@@ -112,20 +119,26 @@ func (h *Handler) ListMyDecisions(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) CreateIssueDecision(w http.ResponseWriter, r *http.Request) {
 	r = h.withWakeupActor(r)
 	var req struct {
-		OwnerID        string `json:"owner_id"`
-		Question       string `json:"question"`
-		Kind           string `json:"kind"`
-		Context        string `json:"context"`
-		Recommendation string `json:"recommendation"`
-		Consequences   string `json:"consequences"`
+		OwnerID        string   `json:"owner_id"`
+		Question       string   `json:"question"`
+		Kind           string   `json:"kind"`
+		Options        []string `json:"options"`
+		Context        string   `json:"context"`
+		Recommendation string   `json:"recommendation"`
+		Consequences   string   `json:"consequences"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	req.Question = strings.TrimSpace(req.Question)
-	if req.Question == "" || len(req.Question) > 2000 || (req.Kind != "go_nogo" && req.Kind != "input") {
-		writeError(w, http.StatusBadRequest, "question is required (max 2000 bytes); kind must be go_nogo or input")
+	if req.Question == "" || len(req.Question) > 2000 {
+		writeError(w, http.StatusBadRequest, "question is required (max 2000 bytes)")
+		return
+	}
+	options, err := protocol.NormalizeDecisionOptions(req.Kind, req.Options)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	req.Context, req.Recommendation, req.Consequences = strings.TrimSpace(req.Context), strings.TrimSpace(req.Recommendation), strings.TrimSpace(req.Consequences)
@@ -164,14 +177,19 @@ func (h *Handler) CreateIssueDecision(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	patch, err := json.Marshal(map[string]string{
+	fields := map[string]string{
 		"decision.id": randomID(), "decision.owner_id": uuidToString(ownerID),
 		"decision.question": req.Question, "decision.kind": req.Kind, "decision.state": "pending",
 		"decision.requested_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"decision.requested_by": actorType + ":" + actorID,
 		"decision.answer":       "", "decision.note": "", "decision.responded_at": "",
 		"decision.context": req.Context, "decision.recommendation": req.Recommendation, "decision.consequences": req.Consequences,
-	})
+	}
+	// Issue metadata is scalar. Clear previous choices on non-choice follow-ups.
+	if len(options) > 0 || current.Kind == "choice" {
+		fields["decision.options"] = strings.Join(options, "\n")
+	}
+	patch, err := json.Marshal(fields)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to encode decision")
 		return
@@ -225,11 +243,15 @@ func (h *Handler) CreateIssueDecision(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, decisionFromMetadata(uuidToString(issue.ID), "", issue.Title, metadata))
 }
 
-func validateDecisionAnswer(kind, answer, note string) error {
+func validateDecisionAnswer(current DecisionResponse, answer, note string) error {
 	if len(note) > 2000 || len(answer) > 2000 {
 		return errors.New("answer and note must not exceed 2000 bytes")
 	}
-	switch kind {
+	switch current.Kind {
+	case "choice":
+		if len(current.Options) < 2 || !slices.Contains(current.Options, answer) {
+			return errors.New("select one of the listed options")
+		}
 	case "go_nogo":
 		if answer != "go" && answer != "no_go" {
 			return errors.New("answer must be go or no_go")
@@ -282,7 +304,7 @@ func (h *Handler) RespondToIssueDecision(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	req.Answer, req.Note = strings.TrimSpace(req.Answer), strings.TrimSpace(req.Note)
-	if err := validateDecisionAnswer(current.Kind, req.Answer, req.Note); err != nil {
+	if err := validateDecisionAnswer(current, req.Answer, req.Note); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

@@ -104,6 +104,43 @@ func TestDecisionRoundTripAndSingleResponse(t *testing.T) {
 	}
 }
 
+func TestDecisionChoice(t *testing.T) {
+	issueID := dbfx.Issue(t, "Pilot scope")
+	request := func(kind string, options []string) *http.Request {
+		return decisionRequest(http.MethodPost, issueID, "", map[string]any{
+			"kind": kind, "question": "Which audience?", "options": options,
+		})
+	}
+	for _, options := range [][]string{nil, {"One"}, {"One", " "}, {"One", " one "}, {"One", "Two\nThree"}, {"One", strings.Repeat("x", 201)}, make([]string, 11)} {
+		testutil.Call(t, testHandler.CreateIssueDecision, request("choice", options)).Want(http.StatusBadRequest)
+	}
+	options := []string{" Internal ", "Partners", "Everyone"}
+	testutil.Call(t, testHandler.CreateIssueDecision, request("input", options)).Want(http.StatusBadRequest)
+	var pending DecisionResponse
+	testutil.Call(t, testHandler.CreateIssueDecision, request("choice", options)).Want(http.StatusCreated).JSON(&pending)
+	if strings.Join(pending.Options, "|") != "Internal|Partners|Everyone" {
+		t.Fatalf("choices: %v", pending.Options)
+	}
+	respond := func(answer string) *http.Request {
+		return decisionRequest(http.MethodPost, issueID, "/respond", map[string]string{"decision_id": pending.ID, "answer": answer})
+	}
+	testutil.Call(t, testHandler.RespondToIssueDecision, respond("go")).Want(http.StatusBadRequest)
+	testutil.Call(t, testHandler.RespondToIssueDecision, respond("Partners")).Want(http.StatusOK)
+	next := requestTestDecision(t, issueID, "input")
+	if len(next.Options) != 0 {
+		t.Fatal("options leaked to follow-up")
+	}
+	var history struct{ Items []DecisionResponse }
+	testutil.Call(t, inboxWorkspaceHandler(testHandler.ListMyDecisions),
+		inboxRequest(http.MethodGet, "/api/decisions?state=answered", testWorkspaceID)).Want(http.StatusOK).JSON(&history)
+	for _, item := range history.Items {
+		if item.ID == pending.ID && item.Answer == "Partners" && strings.Join(item.Options, "|") == "Internal|Partners|Everyone" {
+			return
+		}
+	}
+	t.Fatal("choice missing from issue receipt history")
+}
+
 func TestDecisionReceiptFailureRollsBackAnswer(t *testing.T) {
 	issueID := dbfx.Issue(t, "Atomic decision receipt")
 	decision := requestTestDecision(t, issueID, "go_nogo")

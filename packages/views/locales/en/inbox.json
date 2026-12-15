@@ -14,6 +14,8 @@
     "issue": "Issue identifier or ID",
     "question": "Question",
     "go_nogo": "Go / no-go",
+    "choose_option": "Choose one option",
+    "submit_choice": "Submit choice",
     "go": "Go",
     "no_go": "No-go",
     "input": "Input",

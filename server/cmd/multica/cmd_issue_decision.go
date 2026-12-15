@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/multica-ai/multica/server/internal/cli"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/spf13/cobra"
 )
 
@@ -15,14 +16,15 @@ var issueDecisionCmd = &cobra.Command{
 }
 
 var issueDecisionRequestCmd = &cobra.Command{
-	Use: "request <issue-id>", Short: "Request go/no-go or input from a workspace member",
+	Use: "request <issue-id>", Short: "Request go/no-go, input or a choice from a workspace member",
 	Long: "Registers a decision on an existing issue. One request may be pending at a time; answered requests remain in history and the same issue can receive follow-ups. Agents must specify --owner with the member's user ID. Answers create an issue receipt and notify the requesting agent through normal dispatch, without changing issue status, merging or deploying.",
 	Args: exactArgs(1), RunE: runIssueDecisionRequest,
 }
 
 func init() {
 	issueDecisionRequestCmd.Flags().String("owner", "", "Decision owner's user ID (defaults to yourself for human callers)")
-	issueDecisionRequestCmd.Flags().String("kind", "go_nogo", "Decision kind: go_nogo or input")
+	issueDecisionRequestCmd.Flags().String("kind", "go_nogo", "Decision kind: go_nogo, input or choice")
+	issueDecisionRequestCmd.Flags().StringArray("option", nil, "Repeat for 2–10 distinct choices (single line, max 200 bytes each)")
 	issueDecisionRequestCmd.Flags().String("question", "", "Decision question")
 	issueDecisionRequestCmd.Flags().String("question-file", "", "Read the question from a UTF-8 file inside the current working directory")
 	issueDecisionRequestCmd.Flags().String("context", "", "Short context summary (max 1200 bytes; defaults to the issue description excerpt)")
@@ -63,8 +65,13 @@ func runIssueDecisionRequest(cmd *cobra.Command, args []string) error {
 	if question == "" || len(question) > 2000 {
 		return fmt.Errorf("question is required and must not exceed 2000 bytes")
 	}
-	if kind != "go_nogo" && kind != "input" {
-		return fmt.Errorf("--kind must be go_nogo or input")
+	raw, err := cmd.Flags().GetStringArray("option")
+	if err != nil {
+		return err
+	}
+	options, err := protocol.NormalizeDecisionOptions(kind, raw)
+	if err != nil {
+		return err
 	}
 	client, err := newAPIClient(cmd)
 	if err != nil {
@@ -77,15 +84,20 @@ func runIssueDecisionRequest(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("resolve issue: %w", err)
 	}
 	var result struct {
-		ID       string `json:"id"`
-		State    string `json:"state"`
-		OwnerID  string `json:"owner_id"`
-		Question string `json:"question"`
+		ID       string   `json:"id"`
+		State    string   `json:"state"`
+		OwnerID  string   `json:"owner_id"`
+		Question string   `json:"question"`
+		Options  []string `json:"options,omitempty"`
 	}
-	if err := client.PostJSON(ctx, "/api/issues/"+ref.ID+"/decision", map[string]string{
+	body := map[string]any{
 		"owner_id": owner, "kind": kind, "question": question,
 		"context": summary, "recommendation": recommendation, "consequences": consequences,
-	}, &result); err != nil {
+	}
+	if len(options) > 0 {
+		body["options"] = options
+	}
+	if err := client.PostJSON(ctx, "/api/issues/"+ref.ID+"/decision", body, &result); err != nil {
 		return fmt.Errorf("request decision: %w", err)
 	}
 	if result.ID == "" || result.State != "pending" || result.OwnerID == "" {

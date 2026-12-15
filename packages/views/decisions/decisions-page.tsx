@@ -21,10 +21,11 @@ function DecisionCard({ decision, onAnswered }: { decision: Decision; onAnswered
   const [answer, setAnswer] = useState("");
   const [note, setNote] = useState("");
   const pending = decision.state === "pending";
-  const knownKind = decision.kind === "go_nogo" || decision.kind === "input";
+  const choices = decision.kind === "choice" ? decision.options : undefined;
+  const knownKind = decision.kind === "go_nogo" || decision.kind === "input" || !!choices;
 
   function submit(value: string) {
-    if (mutation.isPending) return;
+    if (mutation.isPending || !knownKind || !value || (choices && !choices.includes(value))) return;
     mutation.mutate({ issueId: decision.issue_id, decisionId: decision.id, answer: value, note }, { onSuccess: onAnswered });
   }
 
@@ -42,6 +43,18 @@ function DecisionCard({ decision, onAnswered }: { decision: Decision; onAnswered
       </div>
       {pending ? (
         <form className="mt-3 space-y-3" onSubmit={(event) => { event.preventDefault(); submit(answer.trim()); }}>
+          {choices && (
+            <fieldset disabled={mutation.isPending} className="min-w-0 space-y-2">
+              <legend className="text-caption">{t(($) => $.decisions.choose_option)}</legend>
+              {choices.map((option) => (
+                <label key={option} className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-body hover:bg-muted has-checked:border-primary">
+                  <input type="radio" name={`choice-${decision.id}`} required value={option}
+                    checked={answer === option} onChange={() => setAnswer(option)} className="mt-1 shrink-0" />
+                  <span className="min-w-0 whitespace-pre-wrap break-words">{option}</span>
+                </label>
+              ))}
+            </fieldset>
+          )}
           {decision.kind === "input" && (
             <label className="block space-y-1 text-caption">
               <span>{t(($) => $.decisions.input)}</span>
@@ -61,8 +74,10 @@ function DecisionCard({ decision, onAnswered }: { decision: Decision; onAnswered
                 <Button type="button" variant="outline" disabled={mutation.isPending} onClick={() => submit("no_go")}>{t(($) => $.decisions.no_go)}</Button>
               </>
             )}
-            {decision.kind === "input" && (
-              <Button type="submit" disabled={mutation.isPending || !answer.trim()}>{t(($) => $.decisions.submit)}</Button>
+            {(decision.kind === "input" || choices) && (
+              <Button type="submit" disabled={mutation.isPending || !answer.trim()}>
+                {choices ? t(($) => $.decisions.submit_choice) : t(($) => $.decisions.submit)}
+              </Button>
             )}
           </div>
           {!knownKind && <p role="alert" className="text-caption text-destructive">{t(($) => $.decisions.unsupported)}</p>}

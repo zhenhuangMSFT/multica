@@ -14,6 +14,7 @@ func decisionTestCmd() *cobra.Command {
 	cmd := &cobra.Command{}
 	cmd.Flags().String("owner", "", "")
 	cmd.Flags().String("kind", "go_nogo", "")
+	cmd.Flags().StringArray("option", nil, "")
 	cmd.Flags().String("question", "", "")
 	cmd.Flags().String("question-file", "", "")
 	cmd.Flags().String("output", "json", "")
@@ -24,7 +25,7 @@ func decisionTestCmd() *cobra.Command {
 }
 
 func TestRunIssueDecisionRequest(t *testing.T) {
-	var body map[string]string
+	var body map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/issues/" + testIssueUUID:
@@ -33,7 +34,7 @@ func TestRunIssueDecisionRequest(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Error(err)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"id": "decision-1", "state": "pending", "owner_id": "member-1", "question": body["question"]})
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "decision-1", "state": "pending", "owner_id": "member-1", "question": body["question"], "options": body["options"]})
 		default:
 			http.NotFound(w, r)
 		}
@@ -57,6 +58,14 @@ func TestRunIssueDecisionRequest(t *testing.T) {
 	}
 	if body["context"] != "Staging only" || body["recommendation"] != "Go" || body["consequences"] != "No production access" {
 		t.Fatalf("missing context: %v", body)
+	}
+	if err := cmd.ParseFlags([]string{"--kind", "choice", "--option", "Pilot, internal", "--option", "Wait"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err = captureStdout(t, func() error { return runIssueDecisionRequest(cmd, []string{testIssueUUID}) })
+	var result struct{ Options []string }
+	if err != nil || json.Unmarshal([]byte(out), &result) != nil || len(result.Options) != 2 || result.Options[0] != "Pilot, internal" || result.Options[1] != "Wait" {
+		t.Fatalf("choice flags: %v %s", err, out)
 	}
 }
 

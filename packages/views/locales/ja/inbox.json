@@ -14,6 +14,8 @@
     "issue": "タスク番号または ID",
     "question": "質問",
     "go_nogo": "承認 / 却下",
+    "choose_option": "1 つ選択してください",
+    "submit_choice": "選択を送信",
     "go": "承認",
     "no_go": "却下",
     "input": "意見",
