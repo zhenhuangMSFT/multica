@@ -107,7 +107,7 @@ WITH decisions AS (
     AND ($5::text <> 'answered' OR NOT EXISTS (
       SELECT 1 FROM comment c WHERE c.issue_id = i.id AND c.workspace_id = i.workspace_id
         AND c.type = 'system' AND c.content LIKE '<!--multica-decision:%'
-        AND c.quick_action_id::text = i.metadata ->> 'decision.id'))
+        AND replace(c.quick_action_id::text, '-', '') = replace(i.metadata ->> 'decision.id', '-', '')))
   UNION ALL
   SELECT i.id, i.title, i.number, w.issue_prefix,
     substring(split_part(c.content, '-->', 1) from length('<!--multica-decision:') + 1)::jsonb AS metadata
