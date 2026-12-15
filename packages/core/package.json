@@ -58,6 +58,8 @@
     "./issues/stores/view-store-context": "./issues/stores/view-store-context.tsx",
     "./issues/stores/*": "./issues/stores/*.ts",
     "./inbox": "./inbox/index.ts",
+    "./decisions/schema": "./decisions/schema.ts",
+    "./decisions/queries": "./decisions/queries.ts",
     "./inbox/queries": "./inbox/queries.ts",
     "./inbox/mutations": "./inbox/mutations.ts",
     "./inbox/filter-store": "./inbox/filter-store.ts",

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -158,6 +159,10 @@ func (h *Handler) SetIssueMetadataKey(w http.ResponseWriter, r *http.Request) {
 	r = h.withWakeupActor(r)
 	issueID := chi.URLParam(r, "id")
 	key := chi.URLParam(r, "key")
+	if strings.HasPrefix(key, "decision.") {
+		writeError(w, http.StatusBadRequest, "decision metadata is managed through the decision API")
+		return
+	}
 	if err := validateIssueMetadataKey(key); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -253,6 +258,10 @@ func (h *Handler) DeleteIssueMetadataKey(w http.ResponseWriter, r *http.Request)
 	r = h.withWakeupActor(r)
 	issueID := chi.URLParam(r, "id")
 	key := chi.URLParam(r, "key")
+	if strings.HasPrefix(key, "decision.") {
+		writeError(w, http.StatusBadRequest, "decision metadata is managed through the decision API")
+		return
+	}
 	if err := validateIssueMetadataKey(key); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

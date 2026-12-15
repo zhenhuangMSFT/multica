@@ -1,0 +1,53 @@
+import { z } from "zod";
+import { CommentTriggerOutcomeSchema } from "../api/schemas";
+
+export const DecisionSchema = z.object({
+  id: z.string().min(1),
+  issue_id: z.string().min(1),
+  identifier: z.string(),
+  title: z.string(),
+  owner_id: z.string().min(1),
+  question: z.string().min(1),
+  kind: z.enum(["go_nogo", "input", "choice", "unknown"]).catch("unknown"),
+  options: z.array(z.string().trim().min(1)).min(2).max(10)
+    .refine((labels) => new Set(labels.map((label) => label.toLowerCase())).size === labels.length)
+    .optional().catch(undefined),
+  state: z.enum(["pending", "answered", "unknown"]).catch("unknown"),
+  requested_at: z.string(),
+  requested_by: z.string(),
+  context: z.string().default(""),
+  recommendation: z.string().default(""),
+  consequences: z.string().default(""),
+  answer: z.string().default(""),
+  note: z.string().default(""),
+  responded_at: z.string().default(""),
+  trigger_outcomes: z.array(CommentTriggerOutcomeSchema).optional(),
+});
+
+export const DecisionPageSchema = z.object({
+  items: z.array(DecisionSchema),
+  next_cursor: z.string(),
+});
+
+export type Decision = z.infer<typeof DecisionSchema>;
+export type DecisionPage = z.infer<typeof DecisionPageSchema>;
+export type DecisionState = "pending" | "answered";
+export type DecisionKind = "go_nogo" | "input" | "choice";
+
+export interface RequestDecision {
+  issueId: string;
+  ownerId?: string;
+  question: string;
+  kind: DecisionKind;
+  options?: string[];
+  context?: string;
+  recommendation?: string;
+  consequences?: string;
+}
+
+export interface AnswerDecision {
+  issueId: string;
+  decisionId: string;
+  answer: string;
+  note: string;
+}

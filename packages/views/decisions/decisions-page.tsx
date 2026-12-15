@@ -1,0 +1,186 @@
+"use client";
+
+import { useState } from "react";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { useAuthStore } from "@multica/core/auth";
+import { useWorkspaceId } from "@multica/core/hooks";
+import { useWorkspacePaths } from "@multica/core/paths";
+import { decisionListOptions, useAnswerDecision, useRequestDecision } from "@multica/core/decisions/queries";
+import type { Decision, DecisionKind, DecisionState } from "@multica/core/decisions/schema";
+import { Button } from "@multica/ui/components/ui/button";
+import { Input } from "@multica/ui/components/ui/input";
+import { Textarea } from "@multica/ui/components/ui/textarea";
+import { AppLink } from "../navigation";
+import { useT } from "../i18n";
+import { PAGE_GUTTER, PageHeader } from "../layout/page-header";
+
+function DecisionCard({ decision, onAnswered }: { decision: Decision; onAnswered: (decision: Decision) => void }) {
+  const { t } = useT("inbox");
+  const paths = useWorkspacePaths();
+  const mutation = useAnswerDecision();
+  const [answer, setAnswer] = useState("");
+  const [note, setNote] = useState("");
+  const pending = decision.state === "pending";
+  const choices = decision.kind === "choice" ? decision.options : undefined;
+  const knownKind = decision.kind === "go_nogo" || decision.kind === "input" || !!choices;
+
+  function submit(value: string) {
+    if (mutation.isPending || !knownKind || !value || (choices && !choices.includes(value))) return;
+    mutation.mutate({ issueId: decision.issue_id, decisionId: decision.id, answer: value, note }, { onSuccess: onAnswered });
+  }
+
+  return (
+    <article className="min-w-0 rounded-lg border p-4">
+      <AppLink href={paths.issueDetail(decision.issue_id)} className="text-caption text-muted-foreground hover:underline">
+        {decision.identifier} {decision.title}
+      </AppLink>
+      <h2 className="mt-2 whitespace-pre-wrap break-words text-body font-medium">{decision.question}</h2>
+      <div className="mt-2 space-y-2 whitespace-pre-wrap break-words text-caption text-muted-foreground">
+        {decision.context && <p>{decision.context}</p>}
+        {decision.recommendation && <p><strong>{t(($) => $.decisions.recommendation)}: </strong>{decision.recommendation}</p>}
+        {decision.consequences && <p><strong>{t(($) => $.decisions.consequences)}: </strong>{decision.consequences}</p>}
+        <AppLink href={paths.issueDetail(decision.issue_id)} className="inline-block text-foreground underline">{t(($) => $.decisions.open_issue)}</AppLink>
+      </div>
+      {pending ? (
+        <form className="mt-3 space-y-3" onSubmit={(event) => { event.preventDefault(); submit(answer.trim()); }}>
+          {choices && (
+            <fieldset disabled={mutation.isPending} className="min-w-0 space-y-2">
+              <legend className="text-caption">{t(($) => $.decisions.choose_option)}</legend>
+              {choices.map((option) => (
+                <label key={option} className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-body hover:bg-muted has-checked:border-primary">
+                  <input type="radio" name={`choice-${decision.id}`} required value={option}
+                    checked={answer === option} onChange={() => setAnswer(option)} className="mt-1 shrink-0" />
+                  <span className="min-w-0 whitespace-pre-wrap break-words">{option}</span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {decision.kind === "input" && (
+            <label className="block space-y-1 text-caption">
+              <span>{t(($) => $.decisions.input)}</span>
+              <Textarea value={answer} onChange={(event) => setAnswer(event.target.value)} disabled={mutation.isPending} required maxLength={2000} />
+            </label>
+          )}
+          {knownKind && (
+            <label className="block space-y-1 text-caption">
+              <span>{t(($) => $.decisions.note)}</span>
+              <Textarea value={note} onChange={(event) => setNote(event.target.value)} disabled={mutation.isPending} maxLength={2000} />
+            </label>
+          )}
+          <div className="flex flex-wrap gap-2" aria-busy={mutation.isPending}>
+            {decision.kind === "go_nogo" && (
+              <>
+                <Button type="button" disabled={mutation.isPending} onClick={() => submit("go")}>{t(($) => $.decisions.go)}</Button>
+                <Button type="button" variant="outline" disabled={mutation.isPending} onClick={() => submit("no_go")}>{t(($) => $.decisions.no_go)}</Button>
+              </>
+            )}
+            {(decision.kind === "input" || choices) && (
+              <Button type="submit" disabled={mutation.isPending || !answer.trim()}>
+                {choices ? t(($) => $.decisions.submit_choice) : t(($) => $.decisions.submit)}
+              </Button>
+            )}
+          </div>
+          {!knownKind && <p role="alert" className="text-caption text-destructive">{t(($) => $.decisions.unsupported)}</p>}
+          {mutation.error && <p role="alert" className="break-words text-caption text-destructive">{mutation.error.message}</p>}
+        </form>
+      ) : (
+        <div className="mt-3 space-y-2 whitespace-pre-wrap break-words text-body">
+          <p>{decision.kind === "go_nogo" && decision.answer === "go" ? t(($) => $.decisions.go) : decision.kind === "go_nogo" && decision.answer === "no_go" ? t(($) => $.decisions.no_go) : decision.answer}</p>
+          {decision.note && <p className="text-muted-foreground">{decision.note}</p>}
+          {decision.responded_at && <p className="text-caption text-muted-foreground"><time dateTime={decision.responded_at}>{new Date(decision.responded_at).toLocaleString()}</time></p>}
+        </div>
+      )}
+    </article>
+  );
+}
+
+function DecisionRequestForm() {
+  const { t } = useT("inbox");
+  const mutation = useRequestDecision();
+  const [issueId, setIssueId] = useState("");
+  const [question, setQuestion] = useState("");
+  const [kind, setKind] = useState<DecisionKind>("go_nogo");
+  return (
+    <details className="rounded-lg border p-4">
+      <summary className="cursor-pointer text-body font-medium">{t(($) => $.decisions.request)}</summary>
+      <form className="mt-3 space-y-3" onSubmit={(event) => {
+        event.preventDefault();
+        if (mutation.isPending) return;
+        mutation.mutate({ issueId: issueId.trim(), question: question.trim(), kind }, {
+          onSuccess: () => { setIssueId(""); setQuestion(""); },
+        });
+      }}>
+        <label className="block space-y-1 text-caption">
+          <span>{t(($) => $.decisions.issue)}</span>
+          <Input value={issueId} onChange={(event) => setIssueId(event.target.value)} required disabled={mutation.isPending} />
+        </label>
+        <label className="block space-y-1 text-caption">
+          <span>{t(($) => $.decisions.question)}</span>
+          <Textarea value={question} onChange={(event) => setQuestion(event.target.value)} required maxLength={2000} disabled={mutation.isPending} />
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant={kind === "go_nogo" ? "brand" : "outline"} aria-pressed={kind === "go_nogo"} disabled={mutation.isPending} onClick={() => setKind("go_nogo")}>{t(($) => $.decisions.go_nogo)}</Button>
+          <Button type="button" variant={kind === "input" ? "brand" : "outline"} aria-pressed={kind === "input"} disabled={mutation.isPending} onClick={() => setKind("input")}>{t(($) => $.decisions.input)}</Button>
+        </div>
+        <p className="text-caption text-muted-foreground">{t(($) => $.decisions.request_help)}</p>
+        <Button type="submit" disabled={mutation.isPending || !issueId.trim() || !question.trim()} aria-busy={mutation.isPending}>{t(($) => $.decisions.request)}</Button>
+        {mutation.error && <p role="alert" className="break-words text-caption text-destructive">{mutation.error.message}</p>}
+        {mutation.isSuccess && <p role="status" className="text-caption">{t(($) => $.decisions.requested)}</p>}
+      </form>
+    </details>
+  );
+}
+
+export function DecisionsPage() {
+  const { t } = useT("inbox");
+  const paths = useWorkspacePaths();
+  const wsId = useWorkspaceId();
+  const userId = useAuthStore((state) => state.user?.id ?? "");
+  const [state, setState] = useState<DecisionState>("pending");
+  const scope = `${wsId}:${userId}`;
+  const [answerReceipt, setAnswerReceipt] = useState<{ scope: string; decision: Decision } | null>(null);
+  const lastAnswer = answerReceipt?.scope === scope ? answerReceipt.decision : null;
+  const continuationAccepted = !!lastAnswer?.trigger_outcomes?.length &&
+    lastAnswer.trigger_outcomes.every((outcome) => ["queued", "coalesced", "deferred"].includes(outcome.status));
+  const continuationBlocked = lastAnswer?.requested_by.startsWith("agent:") && !continuationAccepted;
+  const query = useInfiniteQuery(decisionListOptions(wsId, userId, state));
+  const items = query.data?.pages.flatMap((page) => page.items) ?? [];
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <PageHeader>
+        <h1 className="flex-1 text-body font-medium">{t(($) => $.decisions.title)}</h1>
+        <Button variant="ghost" size="sm" disabled={query.isFetching} onClick={() => { void query.refetch(); }}>{t(($) => $.decisions.refresh)}</Button>
+      </PageHeader>
+      <div className={`min-h-0 flex-1 overflow-y-auto py-4 ${PAGE_GUTTER}`}>
+        <div className="mx-auto max-w-3xl space-y-4">
+          <div className="flex flex-wrap gap-2">
+            <Button variant={state === "pending" ? "brand" : "outline"} aria-pressed={state === "pending"} onClick={() => setState("pending")}>{t(($) => $.decisions.pending)}</Button>
+            <Button variant={state === "answered" ? "brand" : "outline"} aria-pressed={state === "answered"} onClick={() => setState("answered")}>{t(($) => $.decisions.answered)}</Button>
+          </div>
+          <p className="text-caption text-muted-foreground">{t(($) => $.decisions.scope)}</p>
+          <DecisionRequestForm />
+          {lastAnswer && (
+            <div role={continuationBlocked ? "alert" : "status"} className="space-y-1 text-caption">
+              <p>{t(($) => $.decisions.saved)}</p>
+              {lastAnswer.requested_by.startsWith("agent:") && (
+                <p>{continuationAccepted
+                  ? t(($) => $.decisions.continuation_queued) : t(($) => $.decisions.continuation_blocked)}</p>
+              )}
+              <AppLink href={paths.issueDetail(lastAnswer.issue_id)} className="underline">{t(($) => $.decisions.open_issue)}</AppLink>
+            </div>
+          )}
+          {query.isLoading && <p role="status" className="text-body">{t(($) => $.decisions.loading)}</p>}
+          {query.isError && (
+            <div role="alert" className="space-y-2 text-body text-destructive">
+              <p>{query.error.message}</p>
+              <Button variant="outline" disabled={query.isFetching} onClick={() => { void query.refetch(); }}>{t(($) => $.decisions.retry)}</Button>
+            </div>
+          )}
+          {!query.isLoading && !query.isError && items.length === 0 && <p className="text-body text-muted-foreground">{t(($) => state === "pending" ? $.decisions.empty : $.decisions.empty_answered)}</p>}
+          {items.map((decision) => <DecisionCard key={decision.id} decision={decision} onAnswered={(answer) => setAnswerReceipt({ scope, decision: answer })} />)}
+          {query.hasNextPage && <Button variant="outline" disabled={query.isFetchingNextPage} onClick={() => { void query.fetchNextPage(); }}>{t(($) => $.decisions.load_more)}</Button>}
+        </div>
+      </div>
+    </div>
+  );
+}
