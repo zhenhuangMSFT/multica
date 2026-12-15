@@ -126,6 +126,18 @@ func TestDecisionChoice(t *testing.T) {
 	}
 	testutil.Call(t, testHandler.RespondToIssueDecision, respond("go")).Want(http.StatusBadRequest)
 	testutil.Call(t, testHandler.RespondToIssueDecision, respond("Partners")).Want(http.StatusOK)
+	var current struct{ Items []DecisionResponse }
+	testutil.Call(t, inboxWorkspaceHandler(testHandler.ListMyDecisions),
+		inboxRequest(http.MethodGet, "/api/decisions?state=answered", testWorkspaceID)).Want(http.StatusOK).JSON(&current)
+	matches := 0
+	for _, item := range current.Items {
+		if item.ID == pending.ID {
+			matches++
+		}
+	}
+	if matches != 1 {
+		t.Fatalf("expected one history entry for the current choice, got %d", matches)
+	}
 	next := requestTestDecision(t, issueID, "input")
 	if len(next.Options) != 0 {
 		t.Fatal("options leaked to follow-up")
