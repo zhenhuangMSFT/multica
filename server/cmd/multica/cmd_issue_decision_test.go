@@ -17,6 +17,9 @@ func decisionTestCmd() *cobra.Command {
 	cmd.Flags().String("question", "", "")
 	cmd.Flags().String("question-file", "", "")
 	cmd.Flags().String("output", "json", "")
+	cmd.Flags().String("context", "", "")
+	cmd.Flags().String("recommendation", "", "")
+	cmd.Flags().String("consequences", "", "")
 	return cmd
 }
 
@@ -42,12 +45,18 @@ func TestRunIssueDecisionRequest(t *testing.T) {
 	cmd := decisionTestCmd()
 	_ = cmd.Flags().Set("question", "  Proceed?  ")
 	_ = cmd.Flags().Set("owner", "member-1")
+	_ = cmd.Flags().Set("context", "Staging only")
+	_ = cmd.Flags().Set("recommendation", "Go")
+	_ = cmd.Flags().Set("consequences", "No production access")
 	out, err := captureStdout(t, func() error { return runIssueDecisionRequest(cmd, []string{testIssueUUID}) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if body["question"] != "Proceed?" || body["kind"] != "go_nogo" || body["owner_id"] != "member-1" || !strings.Contains(out, "decision-1") {
 		t.Fatalf("body=%v output=%s", body, out)
+	}
+	if body["context"] != "Staging only" || body["recommendation"] != "Go" || body["consequences"] != "No production access" {
+		t.Fatalf("missing context: %v", body)
 	}
 }
 

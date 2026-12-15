@@ -16,7 +16,7 @@ var issueDecisionCmd = &cobra.Command{
 
 var issueDecisionRequestCmd = &cobra.Command{
 	Use: "request <issue-id>", Short: "Request go/no-go or input from a workspace member",
-	Long: "Creates one decision per issue. Agents must specify --owner with the member's user ID. Answers are recorded on the Decisions page without changing issue status, merging or deploying. Existing issue wakeups may start runs.",
+	Long: "Registers a decision on an existing issue. One request may be pending at a time; answered requests remain in history and the same issue can receive follow-ups. Agents must specify --owner with the member's user ID. Answers create an issue receipt and notify the requesting agent through normal dispatch, without changing issue status, merging or deploying.",
 	Args: exactArgs(1), RunE: runIssueDecisionRequest,
 }
 
@@ -25,6 +25,9 @@ func init() {
 	issueDecisionRequestCmd.Flags().String("kind", "go_nogo", "Decision kind: go_nogo or input")
 	issueDecisionRequestCmd.Flags().String("question", "", "Decision question")
 	issueDecisionRequestCmd.Flags().String("question-file", "", "Read the question from a UTF-8 file inside the current working directory")
+	issueDecisionRequestCmd.Flags().String("context", "", "Short context summary (max 1200 bytes; defaults to the issue description excerpt)")
+	issueDecisionRequestCmd.Flags().String("recommendation", "", "Recommended choice (max 1200 bytes)")
+	issueDecisionRequestCmd.Flags().String("consequences", "", "Consequences and scope limits (max 1200 bytes)")
 	issueDecisionRequestCmd.Flags().String("output", "json", "Output format: json or table")
 	issueDecisionCmd.AddCommand(issueDecisionRequestCmd)
 	issueCmd.AddCommand(issueDecisionCmd)
@@ -35,6 +38,14 @@ func runIssueDecisionRequest(cmd *cobra.Command, args []string) error {
 	file, _ := cmd.Flags().GetString("question-file")
 	kind, _ := cmd.Flags().GetString("kind")
 	owner, _ := cmd.Flags().GetString("owner")
+	summary, _ := cmd.Flags().GetString("context")
+	recommendation, _ := cmd.Flags().GetString("recommendation")
+	consequences, _ := cmd.Flags().GetString("consequences")
+	for _, value := range []string{summary, recommendation, consequences} {
+		if len(value) > 1200 {
+			return fmt.Errorf("context, recommendation and consequences must not exceed 1200 bytes")
+		}
+	}
 	if file != "" {
 		if cmd.Flags().Changed("question") {
 			return fmt.Errorf("use either --question or --question-file")
@@ -73,6 +84,7 @@ func runIssueDecisionRequest(cmd *cobra.Command, args []string) error {
 	}
 	if err := client.PostJSON(ctx, "/api/issues/"+ref.ID+"/decision", map[string]string{
 		"owner_id": owner, "kind": kind, "question": question,
+		"context": summary, "recommendation": recommendation, "consequences": consequences,
 	}, &result); err != nil {
 		return fmt.Errorf("request decision: %w", err)
 	}

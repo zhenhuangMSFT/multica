@@ -1,11 +1,26 @@
 -- name: ListMyDecisions :many
-SELECT i.id, i.title, i.number, w.issue_prefix, i.metadata
-FROM issue i JOIN workspace w ON w.id = i.workspace_id
-WHERE i.workspace_id = sqlc.arg('workspace_id')
-  AND i.metadata ->> 'decision.owner_id' = sqlc.arg('owner_id')::text
-  AND i.metadata ->> 'decision.state' = sqlc.arg('state')::text
-  AND i.number > sqlc.arg('after_number')::integer
-ORDER BY i.number
+WITH decisions AS (
+  SELECT i.id, i.title, i.number, w.issue_prefix, i.metadata
+  FROM issue i JOIN workspace w ON w.id = i.workspace_id
+  WHERE i.workspace_id = sqlc.arg('workspace_id')
+    AND i.metadata ->> 'decision.state' = sqlc.arg('state')::text
+    AND (sqlc.arg('state')::text <> 'answered' OR NOT EXISTS (
+      SELECT 1 FROM comment c WHERE c.issue_id = i.id AND c.workspace_id = i.workspace_id
+        AND c.type = 'system' AND c.content LIKE '<!--multica-decision:%'
+        AND c.quick_action_id::text = i.metadata ->> 'decision.id'))
+  UNION ALL
+  SELECT i.id, i.title, i.number, w.issue_prefix,
+    substring(split_part(c.content, '-->', 1) from length('<!--multica-decision:') + 1)::jsonb AS metadata
+  FROM comment c JOIN issue i ON i.id = c.issue_id AND i.workspace_id = c.workspace_id
+    JOIN workspace w ON w.id = i.workspace_id
+  WHERE c.workspace_id = sqlc.arg('workspace_id') AND sqlc.arg('state')::text = 'answered'
+    AND c.type = 'system' AND c.content LIKE '<!--multica-decision:%'
+)
+SELECT id, title, number, issue_prefix, metadata FROM decisions
+WHERE metadata ->> 'decision.owner_id' = sqlc.arg('owner_id')::text
+  AND (number, metadata ->> 'decision.id') >
+    (sqlc.arg('after_number')::integer, sqlc.arg('after_id')::text)
+ORDER BY number, metadata ->> 'decision.id'
 LIMIT 51;
 
 -- name: CreateIssueDecision :one
@@ -13,9 +28,17 @@ UPDATE issue SET metadata = metadata || sqlc.arg('patch')::jsonb,
   revision = revision + 1, updated_at = now(),
   last_activity_at = GREATEST(COALESCE(last_activity_at, updated_at), now())
 WHERE id = sqlc.arg('id') AND workspace_id = sqlc.arg('workspace_id')
-  AND NOT metadata ? 'decision.id'
+  AND (NOT metadata ? 'decision.id' OR
+    (metadata ->> 'decision.state' = 'answered' AND
+     metadata ->> 'decision.id' = sqlc.arg('previous_id')::text))
   AND (SELECT count(*) FROM jsonb_object_keys(metadata || sqlc.arg('patch')::jsonb)) <= 50
 RETURNING metadata, revision;
+
+-- name: InsertDecisionReceipt :one
+INSERT INTO comment (id, issue_id, workspace_id, author_type, author_id, content, type, quick_action_id)
+VALUES (sqlc.arg('id'), sqlc.arg('issue_id'), sqlc.arg('workspace_id'), 'member',
+  sqlc.arg('author_id'), sqlc.arg('content'), 'system', sqlc.arg('decision_id'))
+RETURNING *;
 
 -- name: RespondToIssueDecision :one
 UPDATE issue SET metadata = metadata || sqlc.arg('patch')::jsonb,

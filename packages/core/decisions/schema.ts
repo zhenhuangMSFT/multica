@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CommentTriggerOutcomeSchema } from "../api/schemas";
 
 export const DecisionSchema = z.object({
   id: z.string().min(1),
@@ -11,9 +12,13 @@ export const DecisionSchema = z.object({
   state: z.enum(["pending", "answered", "unknown"]).catch("unknown"),
   requested_at: z.string(),
   requested_by: z.string(),
+  context: z.string().default(""),
+  recommendation: z.string().default(""),
+  consequences: z.string().default(""),
   answer: z.string().default(""),
   note: z.string().default(""),
   responded_at: z.string().default(""),
+  trigger_outcomes: z.array(CommentTriggerOutcomeSchema).optional(),
 });
 
 export const DecisionPageSchema = z.object({
@@ -31,6 +36,9 @@ export interface RequestDecision {
   ownerId?: string;
   question: string;
   kind: DecisionKind;
+  context?: string;
+  recommendation?: string;
+  consequences?: string;
 }
 
 export interface AnswerDecision {

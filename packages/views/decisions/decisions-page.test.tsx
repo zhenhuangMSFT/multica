@@ -1,14 +1,15 @@
 import type { ReactNode } from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api } from "@multica/core/api";
+import { useWorkspaceId } from "@multica/core/hooks";
 import type { Decision } from "@multica/core/decisions/schema";
 import { DecisionsPage } from "./decisions-page";
 import inbox from "../locales/en/inbox.json";
 
 vi.mock("@multica/core/api", () => ({ api: { listDecisions: vi.fn(), answerDecision: vi.fn(), requestDecision: vi.fn() } }));
-vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "workspace-1" }));
+vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: vi.fn(() => "workspace-1") }));
 vi.mock("@multica/core/auth", () => ({
   useAuthStore: (selector: (state: { user: { id: string } }) => unknown) => selector({ user: { id: "member-1" } }),
 }));
@@ -26,6 +27,7 @@ const decision: Decision = {
   owner_id: "member-1", question: "Proceed to staging?", kind: "go_nogo",
   state: "pending", requested_at: "", requested_by: "agent:agent-1",
   answer: "", note: "", responded_at: "",
+  context: "", recommendation: "", consequences: "",
 };
 
 const clients: QueryClient[] = [];
@@ -34,7 +36,7 @@ function renderPage() {
   clients.push(qc);
   return render(<QueryClientProvider client={qc}><DecisionsPage /></QueryClientProvider>);
 }
-afterEach(() => { cleanup(); clients.splice(0).forEach((qc) => qc.clear()); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); clients.splice(0).forEach((qc) => qc.clear()); vi.restoreAllMocks(); vi.mocked(useWorkspaceId).mockReturnValue("workspace-1"); });
 
 it.each(["go", "no_go"])("records %s with optional context and keeps failures retryable", async (answer) => {
   vi.spyOn(api, "listDecisions").mockResolvedValue({ items: [decision], next_cursor: "" });
@@ -47,7 +49,29 @@ it.each(["go", "no_go"])("records %s with optional context and keeps failures re
   expect(write).toHaveBeenCalledWith({ issueId: "issue-1", decisionId: "decision-1", answer, note: "Staging only" });
   expect(within(card).getByLabelText("Note (optional)")).toHaveValue("Staging only");
   expect(within(card).getByRole("button", { name: answer === "go" ? "Go" : "No-go" })).toBeEnabled();
-  expect(screen.getByRole("link")).toHaveAttribute("href", "/acme/issues/issue-1");
+  expect(screen.getByRole("link", { name: "TEST-1 Ship" })).toHaveAttribute("href", "/acme/issues/issue-1");
+});
+
+it("shows decision context and preserves a blocked continuation receipt after the card leaves pending", async () => {
+  let answered = false;
+  vi.spyOn(api, "listDecisions").mockImplementation(async () => ({ items: answered ? [] : [{
+    ...decision, context: "Internal pilot only.", recommendation: "Go to staging.", consequences: "No production deployment.",
+  }], next_cursor: "" }));
+  vi.spyOn(api, "answerDecision").mockImplementation(async () => {
+    answered = true;
+    return { ...decision, state: "answered", answer: "go", trigger_outcomes: [
+      { target_type: "agent", target_id: "agent-1", status: "blocked", reason_code: "runtime_offline" },
+    ] };
+  });
+  renderPage();
+  await screen.findByText("Internal pilot only.");
+  expect(screen.getByText("Go to staging.")).toBeInTheDocument();
+  expect(screen.getByText("No production deployment.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /^Go$/ }));
+  await screen.findByText("Decision saved with a receipt on the issue.");
+  await screen.findByText(/agent continuation was not confirmed/);
+  await waitFor(() => expect(screen.queryByRole("button", { name: /^Go$/ })).not.toBeInTheDocument());
+  expect(screen.getByRole("link", { name: "Open issue" })).toHaveAttribute("href", "/acme/issues/issue-1");
 });
 
 it("requires input and disables actions while the response is pending", async () => {
@@ -62,7 +86,21 @@ it("requires input and disables actions while the response is pending", async ()
   fireEvent.click(submit);
   await waitFor(() => expect(submit).toBeDisabled());
   expect(write).toHaveBeenCalledWith({ issueId: "issue-1", decisionId: "decision-1", answer: "Use option B", note: "" });
-  resolve({ ...decision, state: "answered", answer: "Use option B" });
+  await act(async () => { resolve({ ...decision, state: "answered", answer: "Use option B" }); });
+});
+
+it("does not carry a saved answer receipt into another workspace", async () => {
+  vi.spyOn(api, "listDecisions").mockResolvedValue({ items: [decision], next_cursor: "" });
+  vi.spyOn(api, "answerDecision").mockResolvedValue({ ...decision, state: "answered", answer: "go" });
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.push(qc);
+  const view = render(<QueryClientProvider client={qc}><DecisionsPage /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: /^Go$/ }));
+  await screen.findByText("Decision saved with a receipt on the issue.");
+  expect(screen.getByRole("alert")).toHaveTextContent("agent continuation was not confirmed");
+  vi.mocked(useWorkspaceId).mockReturnValue("workspace-2");
+  view.rerender(<QueryClientProvider client={qc}><DecisionsPage /></QueryClientProvider>);
+  expect(screen.queryByText("Decision saved with a receipt on the issue.")).not.toBeInTheDocument();
 });
 
 it("lists answered decisions and loads subsequent pages", async () => {

@@ -16,7 +16,9 @@ UPDATE issue SET metadata = metadata || $1::jsonb,
   revision = revision + 1, updated_at = now(),
   last_activity_at = GREATEST(COALESCE(last_activity_at, updated_at), now())
 WHERE id = $2 AND workspace_id = $3
-  AND NOT metadata ? 'decision.id'
+  AND (NOT metadata ? 'decision.id' OR
+    (metadata ->> 'decision.state' = 'answered' AND
+     metadata ->> 'decision.id' = $4::text))
   AND (SELECT count(*) FROM jsonb_object_keys(metadata || $1::jsonb)) <= 50
 RETURNING metadata, revision
 `
@@ -25,6 +27,7 @@ type CreateIssueDecisionParams struct {
 	Patch       []byte      `json:"patch"`
 	ID          pgtype.UUID `json:"id"`
 	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	PreviousID  string      `json:"previous_id"`
 }
 
 type CreateIssueDecisionRow struct {
@@ -33,28 +36,100 @@ type CreateIssueDecisionRow struct {
 }
 
 func (q *Queries) CreateIssueDecision(ctx context.Context, arg CreateIssueDecisionParams) (CreateIssueDecisionRow, error) {
-	row := q.db.QueryRow(ctx, createIssueDecision, arg.Patch, arg.ID, arg.WorkspaceID)
+	row := q.db.QueryRow(ctx, createIssueDecision,
+		arg.Patch,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.PreviousID,
+	)
 	var i CreateIssueDecisionRow
 	err := row.Scan(&i.Metadata, &i.Revision)
 	return i, err
 }
 
+const insertDecisionReceipt = `-- name: InsertDecisionReceipt :one
+INSERT INTO comment (id, issue_id, workspace_id, author_type, author_id, content, type, quick_action_id)
+VALUES ($1, $2, $3, 'member',
+  $4, $5, 'system', $6)
+RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids
+`
+
+type InsertDecisionReceiptParams struct {
+	ID          pgtype.UUID `json:"id"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	AuthorID    pgtype.UUID `json:"author_id"`
+	Content     string      `json:"content"`
+	DecisionID  pgtype.UUID `json:"decision_id"`
+}
+
+func (q *Queries) InsertDecisionReceipt(ctx context.Context, arg InsertDecisionReceiptParams) (Comment, error) {
+	row := q.db.QueryRow(ctx, insertDecisionReceipt,
+		arg.ID,
+		arg.IssueID,
+		arg.WorkspaceID,
+		arg.AuthorID,
+		arg.Content,
+		arg.DecisionID,
+	)
+	var i Comment
+	err := row.Scan(
+		&i.ID,
+		&i.IssueID,
+		&i.AuthorType,
+		&i.AuthorID,
+		&i.Content,
+		&i.Type,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ParentID,
+		&i.WorkspaceID,
+		&i.ResolvedAt,
+		&i.ResolvedByType,
+		&i.ResolvedByID,
+		&i.SourceTaskID,
+		&i.QuickActionID,
+		&i.ViaPluginID,
+		&i.Revision,
+		&i.RecoverySettledAt,
+		&i.DeletedAt,
+		&i.SuppressedAgentIds,
+	)
+	return i, err
+}
+
 const listMyDecisions = `-- name: ListMyDecisions :many
-SELECT i.id, i.title, i.number, w.issue_prefix, i.metadata
-FROM issue i JOIN workspace w ON w.id = i.workspace_id
-WHERE i.workspace_id = $1
-  AND i.metadata ->> 'decision.owner_id' = $2::text
-  AND i.metadata ->> 'decision.state' = $3::text
-  AND i.number > $4::integer
-ORDER BY i.number
+WITH decisions AS (
+  SELECT i.id, i.title, i.number, w.issue_prefix, i.metadata
+  FROM issue i JOIN workspace w ON w.id = i.workspace_id
+  WHERE i.workspace_id = $4
+    AND i.metadata ->> 'decision.state' = $5::text
+    AND ($5::text <> 'answered' OR NOT EXISTS (
+      SELECT 1 FROM comment c WHERE c.issue_id = i.id AND c.workspace_id = i.workspace_id
+        AND c.type = 'system' AND c.content LIKE '<!--multica-decision:%'
+        AND c.quick_action_id::text = i.metadata ->> 'decision.id'))
+  UNION ALL
+  SELECT i.id, i.title, i.number, w.issue_prefix,
+    substring(split_part(c.content, '-->', 1) from length('<!--multica-decision:') + 1)::jsonb AS metadata
+  FROM comment c JOIN issue i ON i.id = c.issue_id AND i.workspace_id = c.workspace_id
+    JOIN workspace w ON w.id = i.workspace_id
+  WHERE c.workspace_id = $4 AND $5::text = 'answered'
+    AND c.type = 'system' AND c.content LIKE '<!--multica-decision:%'
+)
+SELECT id, title, number, issue_prefix, metadata FROM decisions
+WHERE metadata ->> 'decision.owner_id' = $1::text
+  AND (number, metadata ->> 'decision.id') >
+    ($2::integer, $3::text)
+ORDER BY number, metadata ->> 'decision.id'
 LIMIT 51
 `
 
 type ListMyDecisionsParams struct {
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
 	OwnerID     string      `json:"owner_id"`
-	State       string      `json:"state"`
 	AfterNumber int32       `json:"after_number"`
+	AfterID     string      `json:"after_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	State       string      `json:"state"`
 }
 
 type ListMyDecisionsRow struct {
@@ -67,10 +142,11 @@ type ListMyDecisionsRow struct {
 
 func (q *Queries) ListMyDecisions(ctx context.Context, arg ListMyDecisionsParams) ([]ListMyDecisionsRow, error) {
 	rows, err := q.db.Query(ctx, listMyDecisions,
-		arg.WorkspaceID,
 		arg.OwnerID,
-		arg.State,
 		arg.AfterNumber,
+		arg.AfterID,
+		arg.WorkspaceID,
+		arg.State,
 	)
 	if err != nil {
 		return nil, err

@@ -3332,6 +3332,10 @@ func (h *Handler) UpdateComment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "comment not found")
 		return
 	}
+	if existing.Type == "system" && strings.HasPrefix(existing.Content, decisionReceiptPrefix) {
+		writeError(w, http.StatusConflict, "decision receipts cannot be edited")
+		return
+	}
 	if bound, err := h.Queries.CommentHasTaskSupplement(r.Context(), db.CommentHasTaskSupplementParams{
 		CommentID: existing.ID, WorkspaceID: wsUUID,
 	}); err != nil {
@@ -3364,6 +3368,10 @@ func (h *Handler) UpdateComment(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if strings.HasPrefix(req.Content, decisionReceiptPrefix) {
+		writeError(w, http.StatusBadRequest, "decision receipts can only be created by answering a decision")
 		return
 	}
 	// See CreateComment: strip NUL / invalid-UTF-8 bytes PostgreSQL's TEXT column
@@ -3610,6 +3618,10 @@ func (h *Handler) DeleteComment(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		writeError(w, http.StatusNotFound, "comment not found")
+		return
+	}
+	if comment.Type == "system" && strings.HasPrefix(comment.Content, decisionReceiptPrefix) {
+		writeError(w, http.StatusConflict, "decision receipts cannot be deleted")
 		return
 	}
 

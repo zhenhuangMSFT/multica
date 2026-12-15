@@ -43,3 +43,17 @@ it("surfaces unverified writes rather than replaying them", async () => {
   })).rejects.toThrow("Refresh before retrying");
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
+
+it("preserves request context and a blocked continuation outcome", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    ...decision, context: "Internal pilot", recommendation: "Go", consequences: "Staging only",
+    trigger_outcomes: [{ target_type: "agent", target_id: "requester", status: "blocked", reason_code: "runtime_offline" }],
+  })));
+  vi.stubGlobal("fetch", fetchMock);
+  const result = await new ApiClient("https://example.test").requestDecision({
+    issueId: "TEST-1", question: "Proceed?", kind: "go_nogo", context: "Internal pilot",
+    recommendation: "Go", consequences: "Staging only",
+  });
+  expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body)).toMatchObject({ context: "Internal pilot", recommendation: "Go", consequences: "Staging only" });
+  expect(result.trigger_outcomes?.[0]?.status).toBe("blocked");
+});

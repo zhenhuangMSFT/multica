@@ -784,7 +784,8 @@ export class ApiClient {
   async requestDecision(data: RequestDecision): Promise<Decision> {
     const raw = await this.fetch<unknown>(`/api/issues/${encodeURIComponent(data.issueId)}/decision`, {
       method: "POST",
-      body: JSON.stringify({ owner_id: data.ownerId, question: data.question, kind: data.kind }),
+      body: JSON.stringify({ owner_id: data.ownerId, question: data.question, kind: data.kind,
+        context: data.context, recommendation: data.recommendation, consequences: data.consequences }),
     });
     const parsed = parseWithFallback(raw, DecisionSchema.nullable(), null, { endpoint: "POST /api/issues/{id}/decision" });
     if (!parsed) throw new Error("Decision request was sent but its response could not be verified. Refresh before retrying.");

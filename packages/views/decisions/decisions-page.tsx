@@ -14,7 +14,7 @@ import { AppLink } from "../navigation";
 import { useT } from "../i18n";
 import { PAGE_GUTTER, PageHeader } from "../layout/page-header";
 
-function DecisionCard({ decision }: { decision: Decision }) {
+function DecisionCard({ decision, onAnswered }: { decision: Decision; onAnswered: (decision: Decision) => void }) {
   const { t } = useT("inbox");
   const paths = useWorkspacePaths();
   const mutation = useAnswerDecision();
@@ -25,7 +25,7 @@ function DecisionCard({ decision }: { decision: Decision }) {
 
   function submit(value: string) {
     if (mutation.isPending) return;
-    mutation.mutate({ issueId: decision.issue_id, decisionId: decision.id, answer: value, note });
+    mutation.mutate({ issueId: decision.issue_id, decisionId: decision.id, answer: value, note }, { onSuccess: onAnswered });
   }
 
   return (
@@ -34,6 +34,12 @@ function DecisionCard({ decision }: { decision: Decision }) {
         {decision.identifier} {decision.title}
       </AppLink>
       <h2 className="mt-2 whitespace-pre-wrap break-words text-body font-medium">{decision.question}</h2>
+      <div className="mt-2 space-y-2 whitespace-pre-wrap break-words text-caption text-muted-foreground">
+        {decision.context && <p>{decision.context}</p>}
+        {decision.recommendation && <p><strong>{t(($) => $.decisions.recommendation)}: </strong>{decision.recommendation}</p>}
+        {decision.consequences && <p><strong>{t(($) => $.decisions.consequences)}: </strong>{decision.consequences}</p>}
+        <AppLink href={paths.issueDetail(decision.issue_id)} className="inline-block text-foreground underline">{t(($) => $.decisions.open_issue)}</AppLink>
+      </div>
       {pending ? (
         <form className="mt-3 space-y-3" onSubmit={(event) => { event.preventDefault(); submit(answer.trim()); }}>
           {decision.kind === "input" && (
@@ -66,6 +72,7 @@ function DecisionCard({ decision }: { decision: Decision }) {
         <div className="mt-3 space-y-2 whitespace-pre-wrap break-words text-body">
           <p>{decision.kind === "go_nogo" && decision.answer === "go" ? t(($) => $.decisions.go) : decision.kind === "go_nogo" && decision.answer === "no_go" ? t(($) => $.decisions.no_go) : decision.answer}</p>
           {decision.note && <p className="text-muted-foreground">{decision.note}</p>}
+          {decision.responded_at && <p className="text-caption text-muted-foreground"><time dateTime={decision.responded_at}>{new Date(decision.responded_at).toLocaleString()}</time></p>}
         </div>
       )}
     </article>
@@ -111,9 +118,16 @@ function DecisionRequestForm() {
 
 export function DecisionsPage() {
   const { t } = useT("inbox");
+  const paths = useWorkspacePaths();
   const wsId = useWorkspaceId();
   const userId = useAuthStore((state) => state.user?.id ?? "");
   const [state, setState] = useState<DecisionState>("pending");
+  const scope = `${wsId}:${userId}`;
+  const [answerReceipt, setAnswerReceipt] = useState<{ scope: string; decision: Decision } | null>(null);
+  const lastAnswer = answerReceipt?.scope === scope ? answerReceipt.decision : null;
+  const continuationAccepted = !!lastAnswer?.trigger_outcomes?.length &&
+    lastAnswer.trigger_outcomes.every((outcome) => ["queued", "coalesced", "deferred"].includes(outcome.status));
+  const continuationBlocked = lastAnswer?.requested_by.startsWith("agent:") && !continuationAccepted;
   const query = useInfiniteQuery(decisionListOptions(wsId, userId, state));
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
   return (
@@ -130,6 +144,16 @@ export function DecisionsPage() {
           </div>
           <p className="text-caption text-muted-foreground">{t(($) => $.decisions.scope)}</p>
           <DecisionRequestForm />
+          {lastAnswer && (
+            <div role={continuationBlocked ? "alert" : "status"} className="space-y-1 text-caption">
+              <p>{t(($) => $.decisions.saved)}</p>
+              {lastAnswer.requested_by.startsWith("agent:") && (
+                <p>{continuationAccepted
+                  ? t(($) => $.decisions.continuation_queued) : t(($) => $.decisions.continuation_blocked)}</p>
+              )}
+              <AppLink href={paths.issueDetail(lastAnswer.issue_id)} className="underline">{t(($) => $.decisions.open_issue)}</AppLink>
+            </div>
+          )}
           {query.isLoading && <p role="status" className="text-body">{t(($) => $.decisions.loading)}</p>}
           {query.isError && (
             <div role="alert" className="space-y-2 text-body text-destructive">
@@ -138,7 +162,7 @@ export function DecisionsPage() {
             </div>
           )}
           {!query.isLoading && !query.isError && items.length === 0 && <p className="text-body text-muted-foreground">{t(($) => state === "pending" ? $.decisions.empty : $.decisions.empty_answered)}</p>}
-          {items.map((decision) => <DecisionCard key={decision.id} decision={decision} />)}
+          {items.map((decision) => <DecisionCard key={decision.id} decision={decision} onAnswered={(answer) => setAnswerReceipt({ scope, decision: answer })} />)}
           {query.hasNextPage && <Button variant="outline" disabled={query.isFetchingNextPage} onClick={() => { void query.fetchNextPage(); }}>{t(($) => $.decisions.load_more)}</Button>}
         </div>
       </div>
