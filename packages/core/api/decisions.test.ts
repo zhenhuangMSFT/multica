@@ -52,6 +52,17 @@ it("sends the decision identity and input without changing issue status", async 
   });
 });
 
+it("marks an explicit choice write-in on the wire", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    ...decision, kind: "choice", options: ["A", "B"], state: "answered", answer: "C",
+  })));
+  vi.stubGlobal("fetch", fetchMock);
+  await new ApiClient("https://example.test").answerDecision({
+    issueId: "issue-1", decisionId: "decision-1", answer: "C", writeIn: true, note: "",
+  });
+  expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body)).toMatchObject({ answer: "C", write_in: true });
+});
+
 it("surfaces unverified writes rather than replaying them", async () => {
   const fetchMock = vi.fn().mockResolvedValue(new Response("{}"));
   vi.stubGlobal("fetch", fetchMock);

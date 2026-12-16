@@ -117,13 +117,36 @@ it("requires an explicit choice and sends only the final selection with the note
   const first = within(group).getByRole("radio", { name: "Internal" });
   expect(first).not.toBeChecked();
   fireEvent.click(first);
+  fireEvent.click(within(group).getByRole("radio", { name: inbox.decisions.write_in }));
+  fireEvent.change(screen.getByLabelText("Your answer"), { target: { value: "Draft" } });
   fireEvent.click(within(group).getByRole("radio", { name: "Partners" }));
+  expect(screen.queryByLabelText("Your answer")).toBeNull();
   expect(first).not.toBeChecked();
   expect(write).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText("Note (optional)"), { target: { value: "Pilot only" } });
   fireEvent.click(submit);
   await screen.findByText("Decision saved with a receipt on the issue.");
   expect(write).toHaveBeenCalledWith({ issueId: "issue-1", decisionId: "decision-1", answer: "Partners", note: "Pilot only" });
+});
+
+it("requires a nonblank write-in and submits it separately from the note", async () => {
+  const choice = { ...decision, kind: "choice", options: ["Internal", "Partners"] } satisfies Decision;
+  vi.spyOn(api, "listDecisions").mockResolvedValue({ items: [choice], next_cursor: "" });
+  const write = vi.spyOn(api, "answerDecision").mockClear().mockResolvedValue({ ...choice, state: "answered", answer: "Pilot group" });
+  renderPage();
+  fireEvent.click(await screen.findByRole("radio", { name: "Internal" }));
+  fireEvent.click(screen.getByRole("radio", { name: inbox.decisions.write_in }));
+  const submit = screen.getByRole("button", { name: "Submit choice" });
+  const input = screen.getByLabelText("Your answer");
+  fireEvent.change(input, { target: { value: "   " } });
+  expect(submit).toBeDisabled();
+  fireEvent.change(input, { target: { value: "  Pilot group  " } });
+  fireEvent.change(screen.getByLabelText("Note (optional)"), { target: { value: "This week" } });
+  fireEvent.click(submit);
+  await screen.findByText(inbox.decisions.saved);
+  expect(write).toHaveBeenCalledWith({
+    issueId: decision.issue_id, decisionId: decision.id, answer: "Pilot group", writeIn: true, note: "This week",
+  });
 });
 
 it("requires input and disables actions while the response is pending", async () => {

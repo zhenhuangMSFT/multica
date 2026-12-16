@@ -20,14 +20,20 @@ function DecisionCard({ decision, onAnswered, inline = false }: { decision: Deci
   const paths = useWorkspacePaths();
   const mutation = useAnswerDecision();
   const [answer, setAnswer] = useState("");
+  const [selectedOption, setSelectedOption] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const pending = decision.state === "pending";
   const choices = decision.kind === "choice" ? decision.options : undefined;
+  const writeIn = !!choices && selectedOption === "";
+  const response = choices && !writeIn ? selectedOption : answer.trim();
   const knownKind = decision.kind === "go_nogo" || decision.kind === "input" || !!choices;
 
   function submit(value: string) {
-    if (mutation.isPending || !knownKind || !value || (choices && !choices.includes(value))) return;
-    mutation.mutate({ issueId: decision.issue_id, decisionId: decision.id, answer: value, note }, { onSuccess: onAnswered });
+    if (mutation.isPending || !knownKind || !value || (choices && !writeIn && !choices.includes(value))) return;
+    mutation.mutate({
+      issueId: decision.issue_id, decisionId: decision.id, answer: value, note,
+      ...(writeIn && { writeIn: true }),
+    }, { onSuccess: onAnswered });
   }
 
   return (
@@ -43,22 +49,27 @@ function DecisionCard({ decision, onAnswered, inline = false }: { decision: Deci
         {!inline && <AppLink href={paths.issueDetail(decision.issue_id)} className="inline-block text-foreground underline">{t(($) => $.decisions.open_issue)}</AppLink>}
       </div>
       {pending ? (
-        <form className="mt-3 space-y-3" onSubmit={(event) => { event.preventDefault(); submit(answer.trim()); }}>
+        <form className="mt-3 space-y-3" onSubmit={(event) => { event.preventDefault(); if (response) submit(response); }}>
           {choices && (
             <fieldset disabled={mutation.isPending} className="min-w-0 space-y-2">
               <legend className="text-caption">{t(($) => $.decisions.choose_option)}</legend>
               {choices.map((option) => (
                 <label key={option} className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-body hover:bg-muted has-checked:border-primary">
                   <input type="radio" name={`choice-${decision.id}`} required value={option}
-                    checked={answer === option} onChange={() => setAnswer(option)} className="mt-1 shrink-0" />
+                    checked={selectedOption === option} onChange={() => setSelectedOption(option)} className="mt-1 shrink-0" />
                   <span className="min-w-0 whitespace-pre-wrap break-words">{option}</span>
                 </label>
               ))}
+              <label className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-body hover:bg-muted has-checked:border-primary">
+                <input type="radio" name={`choice-${decision.id}`} required value=""
+                  checked={writeIn} onChange={() => setSelectedOption("")} className="mt-1 shrink-0" />
+                <span>{t(($) => $.decisions.write_in)}</span>
+              </label>
             </fieldset>
           )}
-          {decision.kind === "input" && (
+          {(decision.kind === "input" || writeIn) && (
             <label className="block space-y-1 text-caption">
-              <span>{t(($) => $.decisions.input)}</span>
+              <span>{t(($) => writeIn ? $.decisions.your_answer : $.decisions.input)}</span>
               <Textarea value={answer} onChange={(event) => setAnswer(event.target.value)} disabled={mutation.isPending} required maxLength={2000} />
             </label>
           )}
@@ -76,7 +87,7 @@ function DecisionCard({ decision, onAnswered, inline = false }: { decision: Deci
               </>
             )}
             {(decision.kind === "input" || choices) && (
-              <Button type="submit" disabled={mutation.isPending || !answer.trim()}>
+              <Button type="submit" disabled={mutation.isPending || !response}>
                 {choices ? t(($) => $.decisions.submit_choice) : t(($) => $.decisions.submit)}
               </Button>
             )}
