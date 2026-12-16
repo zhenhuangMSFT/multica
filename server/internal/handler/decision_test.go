@@ -413,6 +413,83 @@ func TestDecisionValidationAndWorkspaceIsolation(t *testing.T) {
 	}
 }
 
+func TestDecisionPendingQueueReflectsIssueResolution(t *testing.T) {
+	createTestCustomStatus(t, "accepted", "done")
+	createTestCustomStatus(t, "withdrawn", "closed")
+	issueID := dbfx.Issue(t, "Resolve in discussion")
+	var decision DecisionResponse
+	testutil.Call(t, testHandler.CreateIssueDecision, decisionRequest(http.MethodPost, issueID, "", map[string]any{
+		"question": "Which audience?", "kind": "choice", "options": []string{"Internal", "Partners"},
+	})).Want(http.StatusCreated).JSON(&decision)
+	checkPending := func(want bool) {
+		t.Helper()
+		var page struct{ Items []DecisionResponse }
+		testutil.Call(t, inboxWorkspaceHandler(testHandler.ListMyDecisions),
+			inboxRequest(http.MethodGet, "/api/decisions", testWorkspaceID)).Want(http.StatusOK).JSON(&page)
+		for _, item := range page.Items {
+			if item.ID == decision.ID {
+				if !want {
+					t.Fatal("resolved request still pending")
+				}
+				return
+			}
+		}
+		if want {
+			t.Fatal("open request missing")
+		}
+	}
+	dbfx.Comment(t, issueID, "Partners", testutil.Cols{"created_at": testutil.Raw("now() - interval '1 day'")})
+	dbfx.Comment(t, issueID, "Partners", testutil.Cols{"author_id": uuid.NewString()})
+	dbfx.Comment(t, issueID, "Partners?")
+	checkPending(true)
+	for _, status := range []string{"done", "cancelled", "accepted", "withdrawn"} {
+		dbfx.Exec(t, `UPDATE issue SET status = $2 WHERE id = $1`, issueID, status)
+		checkPending(false)
+	}
+	dbfx.Exec(t, `UPDATE issue SET status = 'blocked' WHERE id = $1`, issueID)
+	checkPending(true)
+	dbfx.Comment(t, issueID, "Partners\n")
+	checkPending(false)
+	testutil.Call(t, testHandler.CreateIssueDecision, decisionRequest(http.MethodPost, issueID, "", map[string]string{
+		"question": "Next?", "kind": "input",
+	})).Want(http.StatusConflict)
+	testutil.Call(t, testHandler.RespondToIssueDecision, decisionRequest(http.MethodPost, issueID, "/respond", map[string]string{
+		"decision_id": decision.ID, "answer": "Partners",
+	})).Want(http.StatusOK)
+	decision = requestTestDecision(t, issueID, "input")
+	checkPending(true)
+
+	issueID = dbfx.Issue(t, "Go or no-go")
+	decision = requestTestDecision(t, issueID, "go_nogo")
+	dbfx.Comment(t, issueID, "Go ahead?")
+	checkPending(true)
+	dbfx.Comment(t, issueID, "No-go")
+	checkPending(false)
+
+	issueID = dbfx.Issue(t, "Open input")
+	decision = requestTestDecision(t, issueID, "input")
+	dbfx.Comment(t, issueID, "Go")
+	checkPending(true)
+}
+
+func TestDecisionCreationRequiresOpenIssue(t *testing.T) {
+	createTestCustomStatus(t, "accepted", "done")
+	createTestCustomStatus(t, "withdrawn", "closed")
+	for _, status := range []string{"done", "cancelled", "accepted", "withdrawn"} {
+		t.Run(status, func(t *testing.T) {
+			issueID := dbfx.Issue(t, "Closed issue", testutil.Cols{"status": status})
+			resp := testutil.Call(t, testHandler.CreateIssueDecision, decisionRequest(http.MethodPost, issueID, "", map[string]string{
+				"question": "Proceed?", "kind": "input",
+			})).Want(http.StatusConflict)
+			if !strings.Contains(resp.Text(), "reopen") {
+				t.Fatalf("missing reopen instruction: %s", resp.Text())
+			}
+			dbfx.Exec(t, `UPDATE issue SET status = 'todo' WHERE id = $1`, issueID)
+			requestTestDecision(t, issueID, "input")
+		})
+	}
+}
+
 func TestDecisionPaginationAndInputValidation(t *testing.T) {
 	workspaceID := dbfx.Workspace(t, "Decision pagination", "decisions-"+uuid.NewString())
 	dbfx.Member(t, workspaceID, testUserID, "owner")

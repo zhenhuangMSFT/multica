@@ -6,6 +6,7 @@ import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { WSClient } from "../api/ws-client";
+import { decisionKeys } from "../decisions/queries";
 import { issueKeys, type IssueSortParam } from "../issues/queries";
 import type { Issue, ListIssuesCache } from "../types";
 import { useRealtimeSync, type RealtimeSyncStores } from "./use-realtime-sync";
@@ -85,6 +86,23 @@ describe("useRealtimeSync — comment activity cache coherence", () => {
     qc.clear();
     vi.clearAllMocks();
   });
+
+  it.each(["comment:created", "comment:updated", "comment:deleted"])(
+    "refreshes pending decisions but not formal history on %s",
+    (event) => {
+      const pending = decisionKeys.list("ws-1", "u1", "pending");
+      const history = decisionKeys.list("ws-1", "u1", "answered");
+      qc.setQueryData(pending, []);
+      qc.setQueryData(history, []);
+      const { ws, handlers } = createRecordingWs();
+      renderHook(() => useRealtimeSync(ws, createStores()), { wrapper: createWrapper(qc) });
+      handlers[event]?.(event === "comment:deleted"
+        ? { issue_id: "issue-1", comment_id: "c1" }
+        : { comment: { id: "c1", issue_id: "issue-1", author_id: "u1" } });
+      expect(qc.getQueryState(pending)?.isInvalidated).toBe(true);
+      expect(qc.getQueryState(history)?.isInvalidated).toBe(false);
+    },
+  );
 
   it("invalidates the updated_at-sorted board but leaves the position board", () => {
     qc.setQueryData<ListIssuesCache>(updatedBoardKey, bucketed());

@@ -1227,6 +1227,14 @@ export function useRealtimeSync(
       });
     };
 
+    // Deletions carry no author, so recheck the current member's queue in that case.
+    const invalidatePendingDecisions = (wsId: string, authorId?: string) => {
+      const userId = authStore.getState().user?.id;
+      if (userId && (!authorId || authorId === userId)) {
+        qc.invalidateQueries({ queryKey: decisionKeys.list(wsId, userId, "pending") });
+      }
+    };
+
     const unsubCommentCreated = ws.on("comment:created", (p) => {
       const { comment, issue_revision: issueRevision } = p as CommentCreatedPayload;
       if (!comment?.issue_id) return;
@@ -1238,6 +1246,7 @@ export function useRealtimeSync(
       // updated_at, so the other comment events below deliberately do not.
       const wsId = getCurrentWsId();
       if (wsId) {
+        invalidatePendingDecisions(wsId, comment.author_id);
         invalidateUpdatedAtSortedIssueLists(qc, wsId);
         invalidateLastActivitySortedIssueLists(qc, wsId);
         // A comment carries only the aggregate owner revision, not a full
@@ -1257,6 +1266,7 @@ export function useRealtimeSync(
       invalidateTimeline(comment.issue_id);
       const wsId = getCurrentWsId();
       if (wsId) {
+        invalidatePendingDecisions(wsId, comment.author_id);
         invalidateLastActivitySortedIssueLists(qc, wsId);
         if (issue_revision) {
           onIssueAuxiliaryRevision(qc, wsId, comment.issue_id, issue_revision);
@@ -1272,6 +1282,7 @@ export function useRealtimeSync(
       invalidateTimeline(issue_id);
       const wsId = getCurrentWsId();
       if (wsId) {
+        invalidatePendingDecisions(wsId);
         invalidateLastActivitySortedIssueLists(qc, wsId);
         if (issue_revision) {
           onIssueAuxiliaryRevision(qc, wsId, issue_id, issue_revision);
