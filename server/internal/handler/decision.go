@@ -232,6 +232,10 @@ func (h *Handler) CreateIssueDecision(w http.ResponseWriter, r *http.Request) {
 		})
 		return updated, err
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusConflict, "reopen closed issues before requesting a decision; otherwise refresh and check for a pending decision or metadata key limit")
+		return
+	}
 	if err != nil {
 		h.decisionWriteError(w, r, err)
 		return

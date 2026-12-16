@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api } from "@multica/core/api";
 import { useWorkspaceId } from "@multica/core/hooks";
 import type { Decision } from "@multica/core/decisions/schema";
-import { DecisionsPage } from "./decisions-page";
+import { DecisionsPage, IssueDecision } from "./decisions-page";
 import inbox from "../locales/en/inbox.json";
 
 vi.mock("@multica/core/api", () => ({ api: { listDecisions: vi.fn(), answerDecision: vi.fn(), requestDecision: vi.fn() } }));
@@ -37,6 +37,38 @@ function renderPage() {
   return render(<QueryClientProvider client={qc}><DecisionsPage /></QueryClientProvider>);
 }
 afterEach(() => { cleanup(); clients.splice(0).forEach((qc) => qc.clear()); vi.restoreAllMocks(); vi.mocked(useWorkspaceId).mockReturnValue("workspace-1"); });
+
+it("lets only the requested member explicitly answer from issue metadata without a queue entry", async () => {
+  const qc = new QueryClient();
+  clients.push(qc);
+  const write = vi.spyOn(api, "answerDecision").mockClear().mockResolvedValue({
+    ...decision, kind: "choice", state: "answered", answer: "Partners",
+  });
+  const show = (owner: string, id: string) => (
+    <QueryClientProvider client={qc}>
+      <IssueDecision issue={{
+        id: decision.issue_id, identifier: decision.identifier, title: decision.title,
+        metadata: {
+          "decision.id": id, "decision.owner_id": owner, "decision.state": "pending",
+          "decision.question": decision.question, "decision.kind": "choice",
+          "decision.options": "Internal\nPartners", "decision.requested_at": decision.requested_at,
+          "decision.requested_by": decision.requested_by,
+        },
+      }} />
+    </QueryClientProvider>
+  );
+  const { rerender } = render(show("other", decision.id));
+  expect(screen.queryByRole("radio")).toBeNull();
+  rerender(show(decision.owner_id, decision.id));
+  fireEvent.click(screen.getByLabelText("Partners"));
+  expect(write).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: inbox.decisions.submit_choice }));
+  await screen.findByText(inbox.decisions.saved);
+  expect(write).toHaveBeenCalledWith({ issueId: decision.issue_id, decisionId: decision.id, answer: "Partners", note: "" });
+  expect(screen.queryByRole("radio")).toBeNull();
+  rerender(show(decision.owner_id, "next"));
+  expect(screen.getByLabelText("Partners")).not.toBeChecked();
+});
 
 it.each(["go", "no_go"])("records %s with optional context and keeps failures retryable", async (answer) => {
   vi.spyOn(api, "listDecisions").mockResolvedValue({ items: [decision], next_cursor: "" });

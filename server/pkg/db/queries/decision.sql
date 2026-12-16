@@ -41,10 +41,14 @@ ORDER BY number, metadata ->> 'decision.id'
 LIMIT 51;
 
 -- name: CreateIssueDecision :one
-UPDATE issue SET metadata = metadata || sqlc.arg('patch')::jsonb,
+UPDATE issue AS i SET metadata = metadata || sqlc.arg('patch')::jsonb,
   revision = revision + 1, updated_at = now(),
   last_activity_at = GREATEST(COALESCE(last_activity_at, updated_at), now())
-WHERE id = sqlc.arg('id') AND workspace_id = sqlc.arg('workspace_id')
+WHERE i.id = sqlc.arg('id') AND i.workspace_id = sqlc.arg('workspace_id')
+  AND i.status NOT IN ('done', 'cancelled')
+  AND NOT EXISTS (
+    SELECT 1 FROM issue_status s WHERE s.workspace_id = i.workspace_id
+      AND s.key = i.status AND s.category IN ('done', 'closed'))
   AND (NOT metadata ? 'decision.id' OR
     (metadata ->> 'decision.state' = 'answered' AND
      metadata ->> 'decision.id' = sqlc.arg('previous_id')::text))

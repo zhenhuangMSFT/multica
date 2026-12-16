@@ -6,7 +6,8 @@ import { useAuthStore } from "@multica/core/auth";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { decisionListOptions, useAnswerDecision, useRequestDecision } from "@multica/core/decisions/queries";
-import type { Decision, DecisionKind, DecisionState } from "@multica/core/decisions/schema";
+import { DecisionSchema, type Decision, type DecisionKind, type DecisionState } from "@multica/core/decisions/schema";
+import type { Issue } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
 import { Input } from "@multica/ui/components/ui/input";
 import { Textarea } from "@multica/ui/components/ui/textarea";
@@ -14,7 +15,7 @@ import { AppLink } from "../navigation";
 import { useT } from "../i18n";
 import { PAGE_GUTTER, PageHeader } from "../layout/page-header";
 
-function DecisionCard({ decision, onAnswered }: { decision: Decision; onAnswered: (decision: Decision) => void }) {
+function DecisionCard({ decision, onAnswered, inline = false }: { decision: Decision; onAnswered: (decision: Decision) => void; inline?: boolean }) {
   const { t } = useT("inbox");
   const paths = useWorkspacePaths();
   const mutation = useAnswerDecision();
@@ -31,15 +32,15 @@ function DecisionCard({ decision, onAnswered }: { decision: Decision; onAnswered
 
   return (
     <article className="min-w-0 rounded-lg border p-4">
-      <AppLink href={paths.issueDetail(decision.issue_id)} className="text-caption text-muted-foreground hover:underline">
+      {inline ? <p className="text-caption text-muted-foreground">{t(($) => $.decisions.scope)}</p> : <AppLink href={paths.issueDetail(decision.issue_id)} className="text-caption text-muted-foreground hover:underline">
         {decision.identifier} {decision.title}
-      </AppLink>
+      </AppLink>}
       <h2 className="mt-2 whitespace-pre-wrap break-words text-body font-medium">{decision.question}</h2>
       <div className="mt-2 space-y-2 whitespace-pre-wrap break-words text-caption text-muted-foreground">
         {decision.context && <p>{decision.context}</p>}
         {decision.recommendation && <p><strong>{t(($) => $.decisions.recommendation)}: </strong>{decision.recommendation}</p>}
         {decision.consequences && <p><strong>{t(($) => $.decisions.consequences)}: </strong>{decision.consequences}</p>}
-        <AppLink href={paths.issueDetail(decision.issue_id)} className="inline-block text-foreground underline">{t(($) => $.decisions.open_issue)}</AppLink>
+        {!inline && <AppLink href={paths.issueDetail(decision.issue_id)} className="inline-block text-foreground underline">{t(($) => $.decisions.open_issue)}</AppLink>}
       </div>
       {pending ? (
         <form className="mt-3 space-y-3" onSubmit={(event) => { event.preventDefault(); submit(answer.trim()); }}>
@@ -94,6 +95,46 @@ function DecisionCard({ decision, onAnswered }: { decision: Decision; onAnswered
   );
 }
 
+function AnswerReceipt({ decision, inline = false }: { decision: Decision; inline?: boolean }) {
+  const { t } = useT("inbox");
+  const paths = useWorkspacePaths();
+  const requestedByAgent = decision.requested_by.startsWith("agent:");
+  const accepted = !!decision.trigger_outcomes?.length &&
+    decision.trigger_outcomes.every((outcome) => ["queued", "coalesced", "deferred"].includes(outcome.status));
+  return (
+    <div role={requestedByAgent && !accepted ? "alert" : "status"} className="space-y-1 text-caption">
+      <p>{t(($) => $.decisions.saved)}</p>
+      {requestedByAgent && <p>{accepted
+        ? t(($) => $.decisions.continuation_queued) : t(($) => $.decisions.continuation_blocked)}</p>}
+      {!inline && <AppLink href={paths.issueDetail(decision.issue_id)} className="underline">{t(($) => $.decisions.open_issue)}</AppLink>}
+    </div>
+  );
+}
+
+export function IssueDecision({ issue }: { issue: Pick<Issue, "id" | "identifier" | "title" | "metadata"> }) {
+  const userId = useAuthStore((state) => state.user?.id);
+  const [receipt, setReceipt] = useState<Decision | null>(null);
+  const metadata = issue.metadata;
+  if (!userId || metadata?.["decision.owner_id"] !== userId) return null;
+  if (receipt && receipt.owner_id === userId && receipt.issue_id === issue.id && receipt.id === metadata["decision.id"]) {
+    return <AnswerReceipt decision={receipt} inline />;
+  }
+  if (metadata["decision.state"] !== "pending") return null;
+  const options = metadata["decision.options"];
+  const parsed = DecisionSchema.safeParse({
+    issue_id: issue.id, identifier: issue.identifier, title: issue.title,
+    id: metadata["decision.id"], owner_id: userId, state: "pending",
+    question: metadata["decision.question"], kind: metadata["decision.kind"],
+    options: typeof options === "string" ? options.split("\n") : undefined,
+    requested_at: metadata["decision.requested_at"], requested_by: metadata["decision.requested_by"],
+    context: metadata["decision.context"], recommendation: metadata["decision.recommendation"],
+    consequences: metadata["decision.consequences"],
+  });
+  return parsed.success
+    ? <DecisionCard key={parsed.data.id} decision={parsed.data} onAnswered={setReceipt} inline />
+    : null;
+}
+
 function DecisionRequestForm() {
   const { t } = useT("inbox");
   const mutation = useRequestDecision();
@@ -133,16 +174,12 @@ function DecisionRequestForm() {
 
 export function DecisionsPage() {
   const { t } = useT("inbox");
-  const paths = useWorkspacePaths();
   const wsId = useWorkspaceId();
   const userId = useAuthStore((state) => state.user?.id ?? "");
   const [state, setState] = useState<DecisionState>("pending");
   const scope = `${wsId}:${userId}`;
   const [answerReceipt, setAnswerReceipt] = useState<{ scope: string; decision: Decision } | null>(null);
   const lastAnswer = answerReceipt?.scope === scope ? answerReceipt.decision : null;
-  const continuationAccepted = !!lastAnswer?.trigger_outcomes?.length &&
-    lastAnswer.trigger_outcomes.every((outcome) => ["queued", "coalesced", "deferred"].includes(outcome.status));
-  const continuationBlocked = lastAnswer?.requested_by.startsWith("agent:") && !continuationAccepted;
   const query = useInfiniteQuery(decisionListOptions(wsId, userId, state));
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
   return (
@@ -159,16 +196,7 @@ export function DecisionsPage() {
           </div>
           <p className="text-caption text-muted-foreground">{t(($) => $.decisions.scope)}</p>
           <DecisionRequestForm />
-          {lastAnswer && (
-            <div role={continuationBlocked ? "alert" : "status"} className="space-y-1 text-caption">
-              <p>{t(($) => $.decisions.saved)}</p>
-              {lastAnswer.requested_by.startsWith("agent:") && (
-                <p>{continuationAccepted
-                  ? t(($) => $.decisions.continuation_queued) : t(($) => $.decisions.continuation_blocked)}</p>
-              )}
-              <AppLink href={paths.issueDetail(lastAnswer.issue_id)} className="underline">{t(($) => $.decisions.open_issue)}</AppLink>
-            </div>
-          )}
+          {lastAnswer && <AnswerReceipt decision={lastAnswer} />}
           {query.isLoading && <p role="status" className="text-body">{t(($) => $.decisions.loading)}</p>}
           {query.isError && (
             <div role="alert" className="space-y-2 text-body text-destructive">

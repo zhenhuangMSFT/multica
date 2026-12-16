@@ -6,6 +6,7 @@ import {
   issueStatusCategory,
 } from "@multica/core/issues";
 import { IssueFlowCard } from "../../workflows/issue-flow-card";
+import { IssueDecision } from "../../decisions/decisions-page";
 import { useStatusLabel } from "../utils/status-label";
 import { priorityLabel } from "../utils/priority-label";
 import { useIssueStatuses } from "@multica/core/issue-statuses/hooks";
@@ -3497,6 +3498,8 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
                 attachments={descEditorAttachments}
               />
             </div>
+
+            <IssueDecision issue={issue} />
 
             <div className="flex items-center gap-1 mt-3">
               <ReactionBar

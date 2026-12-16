@@ -12,10 +12,14 @@ import (
 )
 
 const createIssueDecision = `-- name: CreateIssueDecision :one
-UPDATE issue SET metadata = metadata || $1::jsonb,
+UPDATE issue AS i SET metadata = metadata || $1::jsonb,
   revision = revision + 1, updated_at = now(),
   last_activity_at = GREATEST(COALESCE(last_activity_at, updated_at), now())
-WHERE id = $2 AND workspace_id = $3
+WHERE i.id = $2 AND i.workspace_id = $3
+  AND i.status NOT IN ('done', 'cancelled')
+  AND NOT EXISTS (
+    SELECT 1 FROM issue_status s WHERE s.workspace_id = i.workspace_id
+      AND s.key = i.status AND s.category IN ('done', 'closed'))
   AND (NOT metadata ? 'decision.id' OR
     (metadata ->> 'decision.state' = 'answered' AND
      metadata ->> 'decision.id' = $4::text))

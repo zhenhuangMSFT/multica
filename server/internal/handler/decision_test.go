@@ -450,6 +450,14 @@ func TestDecisionPendingQueueReflectsIssueResolution(t *testing.T) {
 	checkPending(true)
 	dbfx.Comment(t, issueID, "Partners\n")
 	checkPending(false)
+	testutil.Call(t, testHandler.CreateIssueDecision, decisionRequest(http.MethodPost, issueID, "", map[string]string{
+		"question": "Next?", "kind": "input",
+	})).Want(http.StatusConflict)
+	testutil.Call(t, testHandler.RespondToIssueDecision, decisionRequest(http.MethodPost, issueID, "/respond", map[string]string{
+		"decision_id": decision.ID, "answer": "Partners",
+	})).Want(http.StatusOK)
+	decision = requestTestDecision(t, issueID, "input")
+	checkPending(true)
 
 	issueID = dbfx.Issue(t, "Go or no-go")
 	decision = requestTestDecision(t, issueID, "go_nogo")
@@ -462,6 +470,24 @@ func TestDecisionPendingQueueReflectsIssueResolution(t *testing.T) {
 	decision = requestTestDecision(t, issueID, "input")
 	dbfx.Comment(t, issueID, "Go")
 	checkPending(true)
+}
+
+func TestDecisionCreationRequiresOpenIssue(t *testing.T) {
+	createTestCustomStatus(t, "accepted", "done")
+	createTestCustomStatus(t, "withdrawn", "closed")
+	for _, status := range []string{"done", "cancelled", "accepted", "withdrawn"} {
+		t.Run(status, func(t *testing.T) {
+			issueID := dbfx.Issue(t, "Closed issue", testutil.Cols{"status": status})
+			resp := testutil.Call(t, testHandler.CreateIssueDecision, decisionRequest(http.MethodPost, issueID, "", map[string]string{
+				"question": "Proceed?", "kind": "input",
+			})).Want(http.StatusConflict)
+			if !strings.Contains(resp.Text(), "reopen") {
+				t.Fatalf("missing reopen instruction: %s", resp.Text())
+			}
+			dbfx.Exec(t, `UPDATE issue SET status = 'todo' WHERE id = $1`, issueID)
+			requestTestDecision(t, issueID, "input")
+		})
+	}
 }
 
 func TestDecisionPaginationAndInputValidation(t *testing.T) {
