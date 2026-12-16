@@ -4,6 +4,23 @@ WITH decisions AS (
   FROM issue i JOIN workspace w ON w.id = i.workspace_id
   WHERE i.workspace_id = sqlc.arg('workspace_id')
     AND i.metadata ->> 'decision.state' = sqlc.arg('state')::text
+    -- Queue visibility only: never manufacture a formal answer or dispatch a run.
+    AND (sqlc.arg('state')::text <> 'pending' OR (
+      i.status NOT IN ('done', 'cancelled')
+      AND NOT EXISTS (
+        SELECT 1 FROM issue_status s WHERE s.workspace_id = i.workspace_id
+          AND s.key = i.status AND s.category IN ('done', 'closed'))
+      AND NOT EXISTS (
+        SELECT 1 FROM comment c WHERE c.workspace_id = i.workspace_id AND c.issue_id = i.id
+          AND c.type = 'comment' AND c.author_type = 'member'
+          AND c.author_id::text = i.metadata ->> 'decision.owner_id'
+          AND c.created_at > CASE WHEN pg_input_is_valid(i.metadata ->> 'decision.requested_at', 'timestamptz')
+            THEN (i.metadata ->> 'decision.requested_at')::timestamptz END
+          AND CASE i.metadata ->> 'decision.kind'
+            WHEN 'choice' THEN btrim(c.content, E' \t\r\n') = ANY(string_to_array(i.metadata ->> 'decision.options', E'\n'))
+            WHEN 'go_nogo' THEN lower(btrim(c.content, E' \t\r\n')) IN ('go', 'no_go', 'no-go')
+            ELSE false END)
+    ))
     AND (sqlc.arg('state')::text <> 'answered' OR NOT EXISTS (
       SELECT 1 FROM comment c WHERE c.issue_id = i.id AND c.workspace_id = i.workspace_id
         AND c.type = 'system' AND c.content LIKE '<!--multica-decision:%'

@@ -413,6 +413,57 @@ func TestDecisionValidationAndWorkspaceIsolation(t *testing.T) {
 	}
 }
 
+func TestDecisionPendingQueueReflectsIssueResolution(t *testing.T) {
+	createTestCustomStatus(t, "accepted", "done")
+	createTestCustomStatus(t, "withdrawn", "closed")
+	issueID := dbfx.Issue(t, "Resolve in discussion")
+	var decision DecisionResponse
+	testutil.Call(t, testHandler.CreateIssueDecision, decisionRequest(http.MethodPost, issueID, "", map[string]any{
+		"question": "Which audience?", "kind": "choice", "options": []string{"Internal", "Partners"},
+	})).Want(http.StatusCreated).JSON(&decision)
+	checkPending := func(want bool) {
+		t.Helper()
+		var page struct{ Items []DecisionResponse }
+		testutil.Call(t, inboxWorkspaceHandler(testHandler.ListMyDecisions),
+			inboxRequest(http.MethodGet, "/api/decisions", testWorkspaceID)).Want(http.StatusOK).JSON(&page)
+		for _, item := range page.Items {
+			if item.ID == decision.ID {
+				if !want {
+					t.Fatal("resolved request still pending")
+				}
+				return
+			}
+		}
+		if want {
+			t.Fatal("open request missing")
+		}
+	}
+	dbfx.Comment(t, issueID, "Partners", testutil.Cols{"created_at": testutil.Raw("now() - interval '1 day'")})
+	dbfx.Comment(t, issueID, "Partners", testutil.Cols{"author_id": uuid.NewString()})
+	dbfx.Comment(t, issueID, "Partners?")
+	checkPending(true)
+	for _, status := range []string{"done", "cancelled", "accepted", "withdrawn"} {
+		dbfx.Exec(t, `UPDATE issue SET status = $2 WHERE id = $1`, issueID, status)
+		checkPending(false)
+	}
+	dbfx.Exec(t, `UPDATE issue SET status = 'blocked' WHERE id = $1`, issueID)
+	checkPending(true)
+	dbfx.Comment(t, issueID, "Partners\n")
+	checkPending(false)
+
+	issueID = dbfx.Issue(t, "Go or no-go")
+	decision = requestTestDecision(t, issueID, "go_nogo")
+	dbfx.Comment(t, issueID, "Go ahead?")
+	checkPending(true)
+	dbfx.Comment(t, issueID, "No-go")
+	checkPending(false)
+
+	issueID = dbfx.Issue(t, "Open input")
+	decision = requestTestDecision(t, issueID, "input")
+	dbfx.Comment(t, issueID, "Go")
+	checkPending(true)
+}
+
 func TestDecisionPaginationAndInputValidation(t *testing.T) {
 	workspaceID := dbfx.Workspace(t, "Decision pagination", "decisions-"+uuid.NewString())
 	dbfx.Member(t, workspaceID, testUserID, "owner")
