@@ -15,6 +15,8 @@
     "question": "Question",
     "go_nogo": "Accord / refus",
     "choose_option": "Choisir une option",
+    "write_in": "Aucune de ces options — rédiger ma réponse",
+    "your_answer": "Votre réponse",
     "submit_choice": "Envoyer le choix",
     "go": "Accord",
     "no_go": "Refus",

@@ -247,14 +247,17 @@ func (h *Handler) CreateIssueDecision(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, decisionFromMetadata(uuidToString(issue.ID), "", issue.Title, metadata))
 }
 
-func validateDecisionAnswer(current DecisionResponse, answer, note string) error {
+func validateDecisionAnswer(current DecisionResponse, answer, note string, writeIn bool) error {
 	if len(note) > 2000 || len(answer) > 2000 {
 		return errors.New("answer and note must not exceed 2000 bytes")
 	}
+	if writeIn && current.Kind != "choice" {
+		return errors.New("write-in answers are only available for choice decisions")
+	}
 	switch current.Kind {
 	case "choice":
-		if len(current.Options) < 2 || !slices.Contains(current.Options, answer) {
-			return errors.New("select one of the listed options")
+		if len(current.Options) < 2 || answer == "" || (!writeIn && !slices.Contains(current.Options, answer)) {
+			return errors.New("select a listed option or enter a write-in answer")
 		}
 	case "go_nogo":
 		if answer != "go" && answer != "no_go" {
@@ -279,6 +282,7 @@ func (h *Handler) RespondToIssueDecision(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		DecisionID string `json:"decision_id"`
 		Answer     string `json:"answer"`
+		WriteIn    bool   `json:"write_in"`
 		Note       string `json:"note"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
@@ -308,7 +312,7 @@ func (h *Handler) RespondToIssueDecision(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	req.Answer, req.Note = strings.TrimSpace(req.Answer), strings.TrimSpace(req.Note)
-	if err := validateDecisionAnswer(current, req.Answer, req.Note); err != nil {
+	if err := validateDecisionAnswer(current, req.Answer, req.Note, req.WriteIn); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

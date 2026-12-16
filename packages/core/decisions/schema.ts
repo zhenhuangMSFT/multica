@@ -49,5 +49,6 @@ export interface AnswerDecision {
   issueId: string;
   decisionId: string;
   answer: string;
+  writeIn?: boolean;
   note: string;
 }

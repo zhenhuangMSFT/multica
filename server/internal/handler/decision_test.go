@@ -413,6 +413,34 @@ func TestDecisionValidationAndWorkspaceIsolation(t *testing.T) {
 	}
 }
 
+func TestDecisionChoiceWriteIn(t *testing.T) {
+	issueID := dbfx.Issue(t, "Write-in choice")
+	var pending DecisionResponse
+	testutil.Call(t, testHandler.CreateIssueDecision, decisionRequest(http.MethodPost, issueID, "", map[string]any{
+		"question": "Which audience?", "kind": "choice", "options": []string{"Internal", "Partners"},
+	})).Want(http.StatusCreated).JSON(&pending)
+	respond := func(id, answer string) *http.Request {
+		return decisionRequest(http.MethodPost, issueID, "/respond", map[string]any{
+			"decision_id": id, "answer": answer, "write_in": true, "note": "This week",
+		})
+	}
+	for _, invalid := range []string{" \n ", strings.Repeat("x", 2001)} {
+		testutil.Call(t, testHandler.RespondToIssueDecision, respond(pending.ID, invalid)).Want(http.StatusBadRequest)
+	}
+	testutil.Call(t, testHandler.RespondToIssueDecision, respond(pending.ID, "  Pilot group  ")).Want(http.StatusOK)
+	next := requestTestDecision(t, issueID, "go_nogo")
+	testutil.Call(t, testHandler.RespondToIssueDecision, respond(next.ID, "go")).Want(http.StatusBadRequest)
+	var history struct{ Items []DecisionResponse }
+	testutil.Call(t, inboxWorkspaceHandler(testHandler.ListMyDecisions),
+		inboxRequest(http.MethodGet, "/api/decisions?state=answered", testWorkspaceID)).Want(http.StatusOK).JSON(&history)
+	for _, item := range history.Items {
+		if item.ID == pending.ID && item.Answer == "Pilot group" && item.Note == "This week" && strings.Join(item.Options, "|") == "Internal|Partners" {
+			return
+		}
+	}
+	t.Fatal("write-in answer, note and original options missing from history")
+}
+
 func TestDecisionPendingQueueReflectsIssueResolution(t *testing.T) {
 	createTestCustomStatus(t, "accepted", "done")
 	createTestCustomStatus(t, "withdrawn", "closed")
