@@ -120,6 +120,78 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+describe("collectDeliverableFiles", () => {
+  it("merges off-window comment attachments so older deliverables and versions stay accurate", () => {
+    const olderReportV1 = attachment({
+      id: "att-v1",
+      comment_id: "c-older",
+      filename: "report.md",
+      created_at: "2026-09-19T10:00:00Z",
+    });
+    const olderOnlyCsv = attachment({
+      id: "att-older-csv",
+      comment_id: "c-older",
+      filename: "older.csv",
+      content_type: "text/csv",
+      created_at: "2026-09-19T10:05:00Z",
+    });
+    const descriptionFile = attachment({
+      id: "att-desc",
+      comment_id: null,
+      filename: "brief.pdf",
+      content_type: "application/pdf",
+      created_at: "2026-09-18T10:00:00Z",
+    });
+    const recentReportV2 = attachment({
+      id: "att-v2",
+      comment_id: "c-recent",
+      filename: "report.md",
+      created_at: "2026-09-20T10:00:00Z",
+    });
+
+    const recentTimeline = [comment("c-recent", [recentReportV2])];
+    const files = collectDeliverableFiles(recentTimeline, [
+      descriptionFile,
+      olderReportV1,
+      olderOnlyCsv,
+      recentReportV2,
+    ]);
+
+    expect(files.map((f) => f.latest.filename)).toEqual(["report.md", "older.csv"]);
+    expect(files[0]?.versions.map((v) => v.id)).toEqual(["att-v1", "att-v2"]);
+    expect(files[1]?.versions.map((v) => v.id)).toEqual(["att-older-csv"]);
+  });
+
+  it("exposes Show in comments in DeliverablesOverview even when the origin comment is off-window", () => {
+    const olderOnlyCsv = attachment({
+      id: "att-older-csv",
+      comment_id: "c-older",
+      filename: "older.csv",
+      content_type: "text/csv",
+      created_at: "2026-09-19T10:05:00Z",
+    });
+    const files = collectDeliverableFiles([], [olderOnlyCsv]);
+    const onLocate = vi.fn();
+    renderWithI18n(
+      withQuery(
+        <DeliverablesOverview
+          open
+          identifier="TES-1"
+          files={files}
+          commentById={new Map()}
+          onClose={vi.fn()}
+          onLocate={onLocate}
+          returnKey={null}
+        />,
+      ),
+    );
+
+    const locateBtn = screen.getByRole("button", { name: /show in comments/i });
+    fireEvent.click(locateBtn);
+    expect(onLocate).toHaveBeenCalledWith({ kind: "comment", commentId: "c-older" });
+  });
+});
+
 describe("DeliverablesSection", () => {
   it("renders nothing while nothing has been delivered", () => {
     const { container } = renderSection([]);
@@ -300,6 +372,41 @@ describe("useDeliverableDetails", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show in comments" }));
     locateFromTopBar?.();
     const located = `locate:${JSON.stringify({ kind: "comment", commentId: "c-2" })}`;
+    expect(calls).toEqual(["close", located, "close", located]);
+  });
+
+  it("locates an off-window older version via attachment.comment_id when commentById lacks it", () => {
+    const calls: string[] = [];
+    const close = vi.fn(() => calls.push("close"));
+    const onLocate = vi.fn((origin: DeliverableOrigin) =>
+      calls.push(`locate:${JSON.stringify(origin)}`),
+    );
+    let locateFromTopBar: (() => void) | undefined;
+
+    function Harness() {
+      const describe = useDeliverableDetails({
+        files: FILES,
+        // Simulate a truncated recent window where c-1 (REPORT_V1's comment) is off-window.
+        commentById: new Map(),
+        onLocate,
+      });
+      const item = {
+        key: REPORT_V1.id,
+        url: REPORT_V1.url,
+        filename: REPORT_V1.filename,
+        attachment: REPORT_V1,
+        imageByConstruction: false,
+        blockId: REPORT_V1.comment_id ?? undefined,
+      };
+      const details = describe(item, { items: [item], goTo: () => true, close });
+      locateFromTopBar = details.locate?.onSelect;
+      return <>{details.info}</>;
+    }
+    renderWithI18n(withQuery(<Harness />));
+
+    fireEvent.click(screen.getByRole("button", { name: "Show in comments" }));
+    locateFromTopBar?.();
+    const located = `locate:${JSON.stringify({ kind: "comment", commentId: "c-1" })}`;
     expect(calls).toEqual(["close", located, "close", located]);
   });
 });

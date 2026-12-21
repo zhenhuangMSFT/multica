@@ -9,7 +9,12 @@ import { useTraceIssueLabels } from "../../common/task-transcript/use-trace-issu
 import { useActorName } from "@multica/core/workspace/hooks";
 import { useTaskMessages } from "@multica/core/chat/queries";
 import { useCancelIssueRun, useRetryIssueRun } from "@multica/core/issues/mutations";
-import { issueTimelineOptions } from "@multica/core/issues/queries";
+import {
+  DEFAULT_RECENT_TIMELINE_LIMIT,
+  issueTimelineOptions,
+  issueTimelineRecentOptions,
+  type TimelineWindowCache,
+} from "@multica/core/issues/queries";
 import { commentSupplementReceipts } from "@multica/core/issues/run-steering";
 import { dispatchReasonCode } from "@multica/core/api";
 import type { AgentTask, TimelineEntry } from "@multica/core/types";
@@ -109,11 +114,19 @@ export function InlineCommentRun({ run, className, viewState, showIdentity = fal
   const steps = useMemo(() => buildSteps(items), [items]);
   const rows = useMemo(() => groupSteps(steps), [steps]);
   // Messages that steered this turn, placed in its step list where it read them.
-  const { data: steers = NO_STEERS } = useQuery({
+  // Subscribe passively to both the full timeline cache and the active recent
+  // window cache so steering rows remain visible while viewing a truncated window.
+  const { data: fullSteers } = useQuery({
     ...issueTimelineOptions(task.issue_id),
     enabled: false,
     select: (entries: TimelineEntry[]) => deliveredSteers(entries, task.id),
   });
+  const { data: recentSteers } = useQuery({
+    ...issueTimelineRecentOptions(task.issue_id, DEFAULT_RECENT_TIMELINE_LIMIT),
+    enabled: false,
+    select: (window: TimelineWindowCache) => deliveredSteers(window.entries, task.id),
+  });
+  const steers = fullSteers ?? recentSteers ?? NO_STEERS;
   useEffect(() => {
     if (!active) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);

@@ -67,18 +67,40 @@ function compareUploadOrder(a: Attachment, b: Attachment): number {
 /**
  * Group every file uploaded in `comments` into deliverables, newest first
  * (by each file's latest version).
+ *
+ * When the UI only loaded a recent timeline window (`hasOlder === true`),
+ * callers can also pass the issue-wide attachment list as
+ * `extraCommentAttachments`. Any attachment bound to a comment (`comment_id`)
+ * that is not already present in `comments` is merged in so older deliverables
+ * and version numbers remain accurate without forcing a full timeline fetch.
  */
 export function collectDeliverableFiles(
   comments: ReadonlyArray<DeliverableSourceComment | null | undefined>,
+  extraCommentAttachments?: ReadonlyArray<Attachment> | null,
 ): DeliverableFile[] {
   const byKey = new Map<string, Attachment[]>();
   const seen = new Set<string>();
+  const loadedCommentIds = new Set<string>();
 
   for (const comment of comments) {
-    if (!comment || comment.deleted_at) continue;
+    if (!comment) continue;
+    loadedCommentIds.add(comment.id);
+    if (comment.deleted_at) continue;
     if (comment.type !== undefined && comment.type !== "comment") continue;
     for (const attachment of comment.attachments ?? []) {
       if (!attachment?.id || seen.has(attachment.id)) continue;
+      seen.add(attachment.id);
+      const key = deliverableKey(attachment);
+      const versions = byKey.get(key);
+      if (versions) versions.push(attachment);
+      else byKey.set(key, [attachment]);
+    }
+  }
+
+  if (extraCommentAttachments) {
+    for (const attachment of extraCommentAttachments) {
+      if (!attachment?.id || !attachment.comment_id) continue;
+      if (loadedCommentIds.has(attachment.comment_id) || seen.has(attachment.id)) continue;
       seen.add(attachment.id);
       const key = deliverableKey(attachment);
       const versions = byKey.get(key);

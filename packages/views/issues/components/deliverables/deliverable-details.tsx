@@ -51,11 +51,16 @@ export function useDeliverableDetails({
   const { t } = useT("issues");
   return useCallback(
     (item: ImageSequenceItem, controls: PreviewSequenceControls): PreviewItemDetails => {
+      const commentId =
+        item.blockId && item.blockId !== DESCRIPTION_BLOCK_ID
+          ? item.blockId
+          : item.attachment?.comment_id ?? null;
       const origin: DeliverableOrigin | null =
         item.blockId === DESCRIPTION_BLOCK_ID
           ? { kind: "description" }
-          : item.blockId && commentById.has(item.blockId)
-            ? { kind: "comment", commentId: item.blockId }
+          : commentId &&
+              (commentById.has(commentId) || Boolean(item.attachment?.comment_id))
+            ? { kind: "comment", commentId }
             : null;
       const deliverable = item.attachment
         ? findDeliverableVersion(files, item.attachment.id)
@@ -192,7 +197,7 @@ function DeliverableInfo({
 
   return (
     <div className="space-y-6 px-4 py-4">
-      {(comment || isDescription) && (
+      {(comment || isDescription || onLocate) && (
         <InfoSection title={t(($) => $.deliverables.info_source)}>
           <div className="space-y-2 rounded-lg bg-secondary/60 p-3">
             {comment ? (
@@ -215,12 +220,12 @@ function DeliverableInfo({
                   · {timeAgo(comment.created_at)}
                 </span>
               </div>
-            ) : (
+            ) : isDescription ? (
               <div className="flex items-center gap-1.5 text-caption font-medium">
                 <FileText className="size-3.5 text-muted-foreground" />
                 {t(($) => $.deliverables.source_description)}
               </div>
-            )}
+            ) : null}
             {excerpt && (
               <p className="line-clamp-4 text-caption text-muted-foreground">{excerpt}</p>
             )}

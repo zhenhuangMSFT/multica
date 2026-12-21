@@ -258,7 +258,7 @@ function OverviewBody({
                 group={group}
                 onOpenFile={onOpenFile}
                 onLocate={
-                  group.comment
+                  group.commentId
                     ? () => onLocate({ kind: "comment", commentId: group.commentId })
                     : undefined
                 }

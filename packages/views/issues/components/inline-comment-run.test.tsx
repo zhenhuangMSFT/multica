@@ -74,6 +74,29 @@ describe("InlineCommentRun", () => {
     expect(row.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("places a delivered steer when only the truncated recent timeline window is cached", async () => {
+    vi.mocked(api.listTaskMessages).mockResolvedValue([
+      { task_id: id, issue_id: "issue", seq: 1, type: "tool_use", tool: "exec_command", input: { command: "cat login.tsx" }, created_at: "2026-09-07T00:00:05Z" },
+      { task_id: id, issue_id: "issue", seq: 2, type: "tool_result", tool: "exec_command", output: "ok", created_at: "2026-09-07T00:00:06Z" },
+      { task_id: id, issue_id: "issue", seq: 3, type: "text", content: "Only touching web now.", created_at: "2026-09-07T00:00:20Z" },
+    ]);
+    const { client } = setup(task());
+    // Full key is intentionally empty; only the truncated recent window cache is populated.
+    client.setQueryData(issueKeys.timelineRecent("issue", 50), {
+      hasOlder: true,
+      entries: [{
+        id: "steer", type: "comment", actor_type: "member", actor_id: "user",
+        content: "Leave desktop alone.", created_at: "2026-09-07T00:00:08Z",
+        supplements: [{ task_id: id, agent_id: "agent", status: "delivered", delivered_at: "2026-09-07T00:00:10Z" }],
+      }],
+    });
+    await screen.findByText("Only touching web now.");
+    fireEvent.click(screen.getByRole("button", { name: /View activity/ }));
+    const steer = await screen.findByText("Reviewer added");
+    const row = steer.closest("[data-steer-comment]")!;
+    expect(row).toHaveTextContent("Leave desktop alone.");
+  });
+
   it("offers no run-level message box: messages go through the thread composer", async () => {
     vi.mocked(api.listTaskMessages).mockResolvedValue(messages);
     setup(task({ supplement_capability: "task-supplement-v1", can_supplement: true }));
