@@ -75,6 +75,7 @@ vi.mock("@multica/core/issues/queries", () => ({
     updater: (old: unknown) => unknown,
   ) => {
     qc.setQueryData(["issues", "timeline", issueId], updater);
+    return true;
   },
 }));
 

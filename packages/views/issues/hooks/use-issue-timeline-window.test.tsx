@@ -217,15 +217,103 @@ describe("useIssueTimeline recent window cache isolation", () => {
     // Full key must remain undefined so the pending recent window is not bypassed.
     expect(qc.getQueryData(issueKeys.timeline("issue-1"))).toBeUndefined();
 
-    // Now the initial window resolves with older history available.
+    // The first server snapshot predated c-live and returns ONLY c-2.
+    // Because an overlapping live event landed while the fetch was pending,
+    // the hook must trigger one bounded reconciliation fetch to recover c-live.
     const newer = makeEntry("c-2", "2026-01-02T00:00:00Z");
     const live = makeEntry("c-live", "2026-01-03T00:00:00Z");
-    await act(async () => {
-      resolveWindow({ entries: [newer, live], hasOlder: true });
+    apiMocks.listTimelineWindow.mockResolvedValue({
+      entries: [newer, live],
+      hasOlder: true,
     });
 
+    await act(async () => {
+      resolveWindow({ entries: [newer], hasOlder: true });
+    });
+
+    await waitFor(() =>
+      expect(result.current.timeline.map((e) => e.id)).toEqual(["c-2", "c-live"]),
+    );
+    expect(result.current.hasOlder).toBe(true);
+    expect(apiMocks.listTimelineWindow).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves live reactions that arrive while loadAllHistory is in flight", async () => {
+    const older: TimelineEntry = {
+      ...makeEntry("c-1", "2026-01-01T00:00:00Z"),
+      revision: 1,
+      reactions: [],
+    };
+    const newer: TimelineEntry = {
+      ...makeEntry("c-2", "2026-01-02T00:00:00Z"),
+      revision: 1,
+      reactions: [],
+    };
+    apiMocks.listTimelineWindow.mockResolvedValue({
+      entries: [newer],
+      hasOlder: true,
+    });
+
+    let resolveFull!: (entries: TimelineEntry[]) => void;
+    apiMocks.listTimeline.mockReturnValueOnce(
+      new Promise<TimelineEntry[]>((resolve) => {
+        resolveFull = resolve;
+      }),
+    );
+
+    const qc = makeClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+
+    const { result } = renderHook(
+      () => useIssueTimeline("issue-1", "user-1", { recentWindowEnabled: true }),
+      { wrapper },
+    );
     await waitFor(() => expect(result.current.hasOlder).toBe(true));
-    expect(result.current.timeline.map((e) => e.id)).toEqual(["c-2", "c-live"]);
+
+    // Start expanding full history (deferred).
+    let expandPromise!: Promise<void>;
+    act(() => {
+      expandPromise = result.current.loadAllHistory();
+    });
+
+    // While listTimeline is in flight, a reaction lands on c-2 (revision 1 -> 2).
+    const reaction = {
+      id: "r-1",
+      comment_id: "c-2",
+      emoji: "👍",
+      actor_type: "member" as const,
+      actor_id: "user-1",
+      created_at: "2026-01-03T00:00:00Z",
+    };
+    act(() => {
+      wsHandlers.get("reaction:added")?.({
+        issue_id: "issue-1",
+        reaction,
+        comment_revision: 2,
+      });
+    });
+
+    // Server returns its earlier snapshot (c-2 still at revision 1, no reactions),
+    // and the follow-up reconciliation fetch returns revision 2 with the reaction.
+    const newerWithReaction: TimelineEntry = {
+      ...newer,
+      revision: 2,
+      reactions: [reaction],
+    };
+    apiMocks.listTimeline.mockResolvedValue([older, newerWithReaction]);
+
+    await act(async () => {
+      resolveFull([older, newer]);
+      await expandPromise;
+    });
+
+    expect(result.current.hasOlder).toBe(false);
+    const c2 = result.current.timeline.find((e) => e.id === "c-2");
+    expect(c2?.revision).toBe(2);
+    expect(c2?.reactions?.map((r) => r.id)).toEqual(["r-1"]);
+    await waitFor(() => expect(apiMocks.listTimeline).toHaveBeenCalledTimes(2));
   });
 
   it("preserves live comments that arrive while loadAllHistory is in flight", async () => {

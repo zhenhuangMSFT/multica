@@ -374,4 +374,39 @@ describe("useDeliverableDetails", () => {
     const located = `locate:${JSON.stringify({ kind: "comment", commentId: "c-2" })}`;
     expect(calls).toEqual(["close", located, "close", located]);
   });
+
+  it("locates an off-window older version via attachment.comment_id when commentById lacks it", () => {
+    const calls: string[] = [];
+    const close = vi.fn(() => calls.push("close"));
+    const onLocate = vi.fn((origin: DeliverableOrigin) =>
+      calls.push(`locate:${JSON.stringify(origin)}`),
+    );
+    let locateFromTopBar: (() => void) | undefined;
+
+    function Harness() {
+      const describe = useDeliverableDetails({
+        files: FILES,
+        // Simulate a truncated recent window where c-1 (REPORT_V1's comment) is off-window.
+        commentById: new Map(),
+        onLocate,
+      });
+      const item = {
+        key: REPORT_V1.id,
+        url: REPORT_V1.url,
+        filename: REPORT_V1.filename,
+        attachment: REPORT_V1,
+        imageByConstruction: false,
+        blockId: REPORT_V1.comment_id ?? undefined,
+      };
+      const details = describe(item, { items: [item], goTo: () => true, close });
+      locateFromTopBar = details.locate?.onSelect;
+      return <>{details.info}</>;
+    }
+    renderWithI18n(withQuery(<Harness />));
+
+    fireEvent.click(screen.getByRole("button", { name: "Show in comments" }));
+    locateFromTopBar?.();
+    const located = `locate:${JSON.stringify({ kind: "comment", commentId: "c-1" })}`;
+    expect(calls).toEqual(["close", located, "close", located]);
+  });
 });

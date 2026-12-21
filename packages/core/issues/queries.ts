@@ -649,13 +649,15 @@ export function patchIssueTimelineCaches(
   qc: QueryClient,
   issueId: string,
   updater: (old: TimelineEntry[] | undefined) => TimelineEntry[] | undefined,
-) {
+): boolean {
+  let hasPopulatedCache = false;
   const recentPrefix = issueKeys.timelineRecentPrefix(issueId);
   const recentEntries = qc.getQueriesData<TimelineWindowCache>({
     queryKey: recentPrefix,
   });
   for (const [key, data] of recentEntries) {
     if (!data) continue;
+    hasPopulatedCache = true;
     const nextEntries = updater(data.entries);
     if (nextEntries !== data.entries && nextEntries !== undefined) {
       qc.setQueryData<TimelineWindowCache>(key, {
@@ -667,8 +669,10 @@ export function patchIssueTimelineCaches(
 
   const fullKey = issueKeys.timeline(issueId);
   if (qc.getQueryData<TimelineEntry[]>(fullKey) !== undefined) {
+    hasPopulatedCache = true;
     qc.setQueryData<TimelineEntry[]>(fullKey, updater);
   }
+  return hasPopulatedCache;
 }
 
 export interface TimelineCachesSnapshot {
