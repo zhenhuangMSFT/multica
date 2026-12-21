@@ -53,6 +53,12 @@ registry and publisher; it does not verify model access or sign in. Check the
 initial version against your existing pin before switching. Later launches
 resolve the new target; running processes keep their original files.
 
+Copilot's version probe sets `COPILOT_AUTO_UPDATE=false` only in the probe
+process so it checks the staged executable, not a cached download. Copilot
+jobs may still select a newer cached release. To run only the managed version,
+set that variable in the daemon environment too (also disables automatic
+Copilot plugin updates).
+
 Upgrades replace the live NTFS junction's reparse data in place. They never
 move `current` out of the launch path. If PowerShell cannot compile the native
 helper or NTFS rejects the change, the old target stays available.

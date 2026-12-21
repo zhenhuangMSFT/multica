@@ -26,7 +26,7 @@ function Install-Release([string]$Package, [version]$Version, [string]$Prefix) {
 }
 
 function Read-HarnessVersion([string]$Text) {
-    if ($Text -notmatch '^(?:codex-cli |GitHub Copilot (?:CLI )?(?:version )?|copilot )?v?(\d+\.\d+\.\d+)(?=\s|$)') {
+    if ($Text -notmatch '^(?:codex-cli |GitHub Copilot (?:CLI )?(?:version )?|copilot )?v?(\d+\.\d+\.\d+)\.?(?=\s|$)') {
         throw "Cannot verify $Provider version"
     }
     return [version]$Matches[1]
@@ -34,6 +34,7 @@ function Read-HarnessVersion([string]$Text) {
 
 function Get-HarnessVersion([string]$Directory) {
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $Directory "$Provider.exe"), '--version')
+    if ($Provider -eq 'copilot') { $start.Environment['COPILOT_AUTO_UPDATE'] = 'false' }
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true

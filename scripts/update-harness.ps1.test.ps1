@@ -51,6 +51,9 @@ function Test-InterruptedActivation {
 
 Assert-Equal (Read-HarnessVersion 'codex-cli 0.178.0') ([version]'0.178.0')
 Assert-Equal (Read-HarnessVersion "GitHub Copilot CLI 1.0.42`nBuild: test") ([version]'1.0.42')
+Assert-Equal (Read-HarnessVersion "GitHub Copilot CLI 1.0.125.`r`nRun 'copilot update' to check for updates.") ([version]'1.0.125')
+Assert-Fails { Read-HarnessVersion 'GitHub Copilot CLI 1.0.130-1.' } '*Cannot verify*'
+Assert-Fails { Read-HarnessVersion '1.0.125.1' } '*Cannot verify*'
 Assert-Fails { Read-HarnessVersion '1.0.42-beta' } '*Cannot verify*'
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) "multica harness $([guid]::NewGuid())"
 try {
