@@ -27,11 +27,26 @@ function npm.cmd {
     $script:installs++
     $native = Join-Path $args[3] 'node_modules/vendor/native'
     [IO.Directory]::CreateDirectory($native) | Out-Null
-    [IO.File]::WriteAllText("$native\$Provider.exe", $probeVersion)
+    Copy-Item -LiteralPath "$env:SystemRoot\System32\cmd.exe" -Destination "$native\$Provider.exe"
+    [IO.File]::WriteAllText("$native\version.txt", $probeVersion)
 }
 
 function Get-HarnessVersion([string]$Directory) {
-    Read-HarnessVersion ([IO.File]::ReadAllText("$Directory\$Provider.exe"))
+    Read-HarnessVersion ([IO.File]::ReadAllText("$Directory\version.txt"))
+}
+
+function Test-InterruptedActivation {
+    function Set-LiveJunction {
+        Assert-Equal (Get-HarnessVersion "$homeDir\previous") ([version]'1.10.0')
+        Assert-Equal (& "$homeDir\current\$Provider.exe" /d /c echo available) 'available'
+        throw 'Interrupted before publication'
+    }
+    $lock = [IO.File]::Open("$homeDir\update.lock", 'OpenOrCreate', 'Write', 'None')
+    try {
+        Assert-Fails { Update-Harness } 'Interrupted before publication'
+        Assert-Equal (& "$homeDir\current\$Provider.exe" /d /c echo available) 'available'
+        Assert-Equal (Get-HarnessVersion "$homeDir\current") ([version]'1.10.0')
+    } finally { $lock.Dispose() }
 }
 
 Assert-Equal (Read-HarnessVersion 'codex-cli 0.178.0') ([version]'0.178.0')
@@ -56,7 +71,9 @@ try {
         Assert-Fails { Update-Harness } 'Unexpected*'
         Assert-Equal (Get-Item "$homeDir\current").Target $first
         $probeVersion = $expectedVersion
+        Test-InterruptedActivation
         Update-Harness
+        Assert-Equal (Get-HarnessVersion "$homeDir\current") ([version]'1.11.0')
         Assert-Equal (Get-Item "$homeDir\previous").Target $first
         $releases = '["1.12.0"]'
         $expectedVersion = $probeVersion = '1.12.0'
@@ -71,7 +88,10 @@ try {
     $Provider = 'codex'
     $homeDir = "$testRoot\codex"
     $task = Get-DailyTaskParameters
-    Assert-Equal $task.TaskName 'Multica-Update-codex'
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    Assert-Equal $task.TaskName "Multica-Update-codex-$sid"
+    $otherTask = Get-DailyTaskParameters -UserSid 'S-1-5-21-1-2-3-1001'
+    Assert-Equal $otherTask.TaskName 'Multica-Update-codex-S-1-5-21-1-2-3-1001'
     Assert-Equal $task.Action.Execute "$PSHOME\pwsh.exe"
     Assert-Equal ($task.Action.Arguments.EndsWith("-Provider codex -Root `"$testRoot`"")) $true
     Assert-Equal $task.Trigger.DaysInterval 1

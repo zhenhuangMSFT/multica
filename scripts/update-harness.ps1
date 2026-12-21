@@ -49,6 +49,57 @@ function Get-HarnessVersion([string]$Directory) {
     } finally { $process.Dispose() }
 }
 
+function Set-LiveJunction([string]$Current, [string]$Staged) {
+    if (!('Multica.HarnessJunction' -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace Multica {
+    public static class HarnessJunction {
+        const uint OpenReparsePoint = 0x00200000, BackupSemantics = 0x02000000;
+        const uint GetReparsePoint = 0x900A8, SetReparsePoint = 0x900A4;
+        const uint GenericWrite = 0x40000000, MountPointTag = 0xA0000003;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern SafeFileHandle CreateFile(string path, uint access, uint share,
+            IntPtr security, uint disposition, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(SafeFileHandle handle, uint code,
+            byte[] input, int inputLength, [Out] byte[] output, int outputLength,
+            out int returned, IntPtr overlapped);
+
+        static SafeFileHandle Open(string path, uint access) {
+            var handle = CreateFile(path, access, 7, IntPtr.Zero, 3,
+                OpenReparsePoint | BackupSemantics, IntPtr.Zero);
+            if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return handle;
+        }
+
+        public static void Replace(string current, string staged) {
+            var data = new byte[16384];
+            int length;
+            using (var source = Open(staged, 0)) {
+                if (!DeviceIoControl(source, GetReparsePoint, null, 0, data, data.Length, out length, IntPtr.Zero))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            if (BitConverter.ToUInt32(data, 0) != MountPointTag)
+                throw new ArgumentException("Expected a staged junction");
+            using (var target = Open(current, GenericWrite)) {
+                if (!DeviceIoControl(target, SetReparsePoint, data, length, null, 0, out _, IntPtr.Zero))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+        }
+    }
+}
+"@
+    }
+    [Multica.HarnessJunction]::Replace($Current, $Staged)
+}
+
 function Update-Harness {
     $package = if ($Provider -eq 'codex') { '@openai/codex' } else { '@github/copilot' }
     $current = Join-Path $homeDir 'current'
@@ -79,23 +130,25 @@ function Update-Harness {
     }
     $next = "$prefix.next"
     New-Item -ItemType Junction -Path $next -Target $candidate | Out-Null
-    if (Test-Path -LiteralPath $previous) { [IO.Directory]::Delete($previous) }
-    if (Test-Path -LiteralPath $current) { [IO.Directory]::Move($current, $previous) }
-    try { [IO.Directory]::Move($next, $current) }
-    catch {
-        if (Test-Path -LiteralPath $previous) { [IO.Directory]::Move($previous, $current) }
-        throw
+    if (Test-Path -LiteralPath $current) {
+        try {
+            if (Test-Path -LiteralPath $previous) { [IO.Directory]::Delete($previous) }
+            New-Item -ItemType Junction -Path $previous -Target (Get-Item -LiteralPath $current).Target | Out-Null
+            Set-LiveJunction $current $next
+        } finally { [IO.Directory]::Delete($next) }
+    } else {
+        [IO.Directory]::Move($next, $current)
     }
     Write-Output "Activated $Provider $latest at $current\$Provider.exe"
 }
 
-function Get-DailyTaskParameters {
+function Get-DailyTaskParameters([string]$UserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
     $arguments = '-NoProfile -NonInteractive -File "{0}" -Provider {1} -Root "{2}"' -f $PSCommandPath, $Provider, (Split-Path $homeDir)
     $action = New-ScheduledTaskAction -Execute "$PSHOME\pwsh.exe" -Argument $arguments
     $trigger = New-ScheduledTaskTrigger -Daily -At '03:00'
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -MultipleInstances IgnoreNew
     return @{
-        TaskName = "Multica-Update-$Provider"
+        TaskName = "Multica-Update-$Provider-$UserSid"
         Action = $action
         Trigger = $trigger
         Settings = $settings

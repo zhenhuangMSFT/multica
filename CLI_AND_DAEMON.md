@@ -53,12 +53,24 @@ registry and publisher; it does not verify model access or sign in. Check the
 initial version against your existing pin before switching. Later launches
 resolve the new target; running processes keep their original files.
 
-Check `Get-ScheduledTaskInfo -TaskName Multica-Update-codex` for failures.
-For rollback, disable that task, point the daemon at `previous` instead of
-`current` (or the original pin), and restart when drained. Substitute `copilot`
-as needed. A check interrupted between junction renames restores `previous` on
-the next run if `current` is missing. Old releases are retained; periodically
-remove unused prefixes only after draining and checking both junction targets.
+Upgrades replace the live NTFS junction's reparse data in place. They never
+move `current` out of the launch path. If PowerShell cannot compile the native
+helper or NTFS rejects the change, the old target stays available.
+
+Task names include the daemon user's Windows SID. Check status as that user
+(substitute `copilot` for `codex` as needed):
+
+```powershell
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$taskName = "Multica-Update-codex-$sid"
+Get-ScheduledTaskInfo -TaskName $taskName
+```
+
+For rollback, run `Disable-ScheduledTask -TaskName $taskName`, wait for any
+in-progress update to finish, then point the daemon at `previous` instead of
+`current` (or the original pin) and restart when drained. Old releases are
+retained; periodically remove unused prefixes only after draining and checking
+both junction targets.
 
 #### Multica CLI and daemon
 
