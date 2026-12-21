@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -97,7 +98,7 @@ const HeaderTimelineTruncated = "X-Timeline-Truncated"
 // response omitted older comments or activities. Exported for corsExposedHeaders.
 const HeaderTimelineHasOlder = "X-Timeline-Has-Older"
 
-const timelineRecentMin = 10
+const timelineRecentMin = 1
 
 func parseRecentLimit(raw string) (int, bool) {
 	if raw == "" {
@@ -114,6 +115,98 @@ func parseRecentLimit(raw string) (int, bool) {
 		n = timelineHardCap
 	}
 	return n, true
+}
+
+type threadActivityKey struct {
+	rootID string
+	at     time.Time
+	lastID string
+}
+
+// selectRecentCommentThreads keeps the newest maxThreads distinct comment
+// threads (ranked by each thread's latest comment timestamp/id) and returns
+// all comments belonging to those threads in their original chronological
+// order. omitted is true only when at least one comment was excluded.
+func selectRecentCommentThreads(comments []db.Comment, maxThreads int) ([]db.Comment, bool) {
+	if len(comments) == 0 || maxThreads <= 0 {
+		return comments, false
+	}
+
+	byID := make(map[string]db.Comment, len(comments))
+	for _, c := range comments {
+		byID[uuidToString(c.ID)] = c
+	}
+
+	rootOf := make(map[string]string, len(comments))
+	resolveRoot := func(id string) string {
+		if r, ok := rootOf[id]; ok {
+			return r
+		}
+		curID := id
+		seen := make(map[string]struct{}, 8)
+		for {
+			if _, dup := seen[curID]; dup {
+				break
+			}
+			seen[curID] = struct{}{}
+			c, ok := byID[curID]
+			if !ok || !c.ParentID.Valid {
+				break
+			}
+			pid := uuidToString(c.ParentID)
+			if _, exists := byID[pid]; !exists {
+				break
+			}
+			curID = pid
+		}
+		for visited := range seen {
+			rootOf[visited] = curID
+		}
+		return curID
+	}
+
+	latestByRoot := make(map[string]threadActivityKey)
+	for _, c := range comments {
+		cid := uuidToString(c.ID)
+		rootID := resolveRoot(cid)
+		prev, ok := latestByRoot[rootID]
+		if !ok || c.CreatedAt.Time.After(prev.at) ||
+			(c.CreatedAt.Time.Equal(prev.at) && cid > prev.lastID) {
+			latestByRoot[rootID] = threadActivityKey{
+				rootID: rootID,
+				at:     c.CreatedAt.Time,
+				lastID: cid,
+			}
+		}
+	}
+
+	if len(latestByRoot) <= maxThreads {
+		return comments, false
+	}
+
+	threads := make([]threadActivityKey, 0, len(latestByRoot))
+	for _, t := range latestByRoot {
+		threads = append(threads, t)
+	}
+	sort.Slice(threads, func(i, j int) bool {
+		if !threads[i].at.Equal(threads[j].at) {
+			return threads[i].at.After(threads[j].at)
+		}
+		return threads[i].lastID > threads[j].lastID
+	})
+
+	keepRoots := make(map[string]struct{}, maxThreads)
+	for _, t := range threads[:maxThreads] {
+		keepRoots[t.rootID] = struct{}{}
+	}
+
+	out := make([]db.Comment, 0, len(comments))
+	for _, c := range comments {
+		if _, keep := keepRoots[rootOf[uuidToString(c.ID)]]; keep {
+			out = append(out, c)
+		}
+	}
+	return out, len(out) < len(comments)
 }
 
 // truncatedKinds renders the X-Timeline-Truncated value, "" when nothing was
@@ -196,20 +289,25 @@ func (h *Handler) ListTimeline(w http.ResponseWriter, r *http.Request) {
 	wantWrapped := q.Get("limit") != "" || q.Get("before") != "" ||
 		q.Get("after") != "" || q.Get("around") != ""
 
-	effectiveLimit := timelineHardCap
+	recentLimit := 0
 	isRecentWindow := false
 	if !wantWrapped && featureflags.IssueLengthyNavigationEnabled(ctx, h.FeatureFlags) {
 		if recent, ok := parseRecentLimit(q.Get("recent")); ok && recent < timelineHardCap {
-			effectiveLimit = recent
+			recentLimit = recent
 			isRecentWindow = true
 		}
 	}
-	probeLimit := int32(effectiveLimit) + 1
+
+	commentProbeLimit := timelineProbeLimit()
+	activityProbeLimit := timelineProbeLimit()
+	if isRecentWindow {
+		activityProbeLimit = int32(recentLimit) + 1
+	}
 
 	comments, err := h.Queries.ListCommentsForIssue(ctx, db.ListCommentsForIssueParams{
 		IssueID:     issue.ID,
 		WorkspaceID: issue.WorkspaceID,
-		Limit:       probeLimit,
+		Limit:       commentProbeLimit,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list comments")
@@ -217,7 +315,7 @@ func (h *Handler) ListTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	activities, err := h.Queries.ListActivitiesForIssue(ctx, db.ListActivitiesForIssueParams{
 		IssueID: issue.ID,
-		Limit:   probeLimit,
+		Limit:   activityProbeLimit,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list activities")
@@ -241,8 +339,12 @@ func (h *Handler) ListTimeline(w http.ResponseWriter, r *http.Request) {
 	// which is metadata, not content — and it is reported rather than hidden.
 	// It also keeps the comment set from being cut at an arbitrary row, which is
 	// why completeCommentThreads repairs any affected thread below.
-	comments, commentsCut := takeNewestLimit(comments, effectiveLimit)
-	activities, activitiesCut := takeNewestLimit(activities, effectiveLimit)
+	comments, commentsCut := takeNewest(comments)
+	activityLimit := timelineHardCap
+	if isRecentWindow {
+		activityLimit = recentLimit
+	}
+	activities, activitiesCut := takeNewestLimit(activities, activityLimit)
 
 	// Timeline clients derive resolution bars, author lists, and folded counts
 	// from the comments in this response. A parent-only repair would therefore
@@ -258,8 +360,13 @@ func (h *Handler) ListTimeline(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// For ?recent=<N>, select the N most recently active distinct comment
+	// threads before hydrating reactions/attachments/member actors, and report
+	// X-Timeline-Has-Older strictly when comments or activities were omitted.
+	recentCommentsOmitted := false
 	if isRecentWindow {
-		if commentsCut || activitiesCut {
+		comments, recentCommentsOmitted = selectRecentCommentThreads(comments, recentLimit)
+		if commentsCut || recentCommentsOmitted || activitiesCut {
 			w.Header().Set(HeaderTimelineHasOlder, "true")
 		}
 	} else if kinds := truncatedKinds(commentsCut, activitiesCut); kinds != "" {

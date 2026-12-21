@@ -120,6 +120,49 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+describe("collectDeliverableFiles", () => {
+  it("merges off-window comment attachments so older deliverables and versions stay accurate", () => {
+    const olderReportV1 = attachment({
+      id: "att-v1",
+      comment_id: "c-older",
+      filename: "report.md",
+      created_at: "2026-09-19T10:00:00Z",
+    });
+    const olderOnlyCsv = attachment({
+      id: "att-older-csv",
+      comment_id: "c-older",
+      filename: "older.csv",
+      content_type: "text/csv",
+      created_at: "2026-09-19T10:05:00Z",
+    });
+    const descriptionFile = attachment({
+      id: "att-desc",
+      comment_id: null,
+      filename: "brief.pdf",
+      content_type: "application/pdf",
+      created_at: "2026-09-18T10:00:00Z",
+    });
+    const recentReportV2 = attachment({
+      id: "att-v2",
+      comment_id: "c-recent",
+      filename: "report.md",
+      created_at: "2026-09-20T10:00:00Z",
+    });
+
+    const recentTimeline = [comment("c-recent", [recentReportV2])];
+    const files = collectDeliverableFiles(recentTimeline, [
+      descriptionFile,
+      olderReportV1,
+      olderOnlyCsv,
+      recentReportV2,
+    ]);
+
+    expect(files.map((f) => f.latest.filename)).toEqual(["report.md", "older.csv"]);
+    expect(files[0]?.versions.map((v) => v.id)).toEqual(["att-v1", "att-v2"]);
+    expect(files[1]?.versions.map((v) => v.id)).toEqual(["att-older-csv"]);
+  });
+});
+
 describe("DeliverablesSection", () => {
   it("renders nothing while nothing has been delivered", () => {
     const { container } = renderSection([]);

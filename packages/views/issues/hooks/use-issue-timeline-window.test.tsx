@@ -1,0 +1,181 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { renderHook, act, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import type { TimelineEntry } from "@multica/core/types";
+import { issueKeys } from "@multica/core/issues/queries";
+
+const apiMocks = vi.hoisted(() => ({
+  listTimeline: vi.fn(),
+  listTimelineWindow: vi.fn(),
+}));
+
+const wsHandlers = vi.hoisted(() => new Map<string, (payload: unknown) => void>());
+
+vi.mock("@multica/core/api", () => ({
+  api: {
+    listTimeline: apiMocks.listTimeline,
+    listTimelineWindow: apiMocks.listTimelineWindow,
+  },
+}));
+
+vi.mock("@multica/core/issues/mutations", () => ({
+  useCreateComment: () => ({ mutateAsync: vi.fn(), mutate: vi.fn(), isPending: false }),
+  useUpdateComment: () => ({ mutateAsync: vi.fn(), mutate: vi.fn(), isPending: false }),
+  useDeleteComment: () => ({ mutateAsync: vi.fn(), mutate: vi.fn(), isPending: false }),
+  useResolveComment: () => ({ mutateAsync: vi.fn(), mutate: vi.fn(), isPending: false }),
+  useToggleCommentReaction: () => ({ mutateAsync: vi.fn(), mutate: vi.fn(), isPending: false }),
+}));
+
+vi.mock("@multica/core/realtime", () => ({
+  useWSEvent: (event: string, handler: (payload: unknown) => void) => {
+    wsHandlers.set(event, handler);
+  },
+  useWSReconnect: vi.fn(),
+}));
+
+vi.mock("sonner", () => ({
+  toast: { error: vi.fn(), warning: vi.fn() },
+}));
+
+vi.mock("../../i18n", () => ({
+  useT: () => ({
+    t: (selector: (dict: Record<string, Record<string, string>>) => string) =>
+      selector({ detail: { load_older_failed: "Failed to load older updates" } }),
+  }),
+}));
+
+import { useIssueTimeline } from "./use-issue-timeline";
+
+function makeEntry(id: string, createdAt: string): TimelineEntry {
+  return {
+    type: "comment",
+    id,
+    actor_type: "member",
+    actor_id: "user-1",
+    content: `body-${id}`,
+    parent_id: null,
+    created_at: createdAt,
+    updated_at: createdAt,
+    comment_type: "comment",
+  };
+}
+
+function makeClient() {
+  return new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, staleTime: Infinity },
+    },
+  });
+}
+
+describe("useIssueTimeline recent window cache isolation", () => {
+  beforeEach(() => {
+    wsHandlers.clear();
+    apiMocks.listTimeline.mockReset();
+    apiMocks.listTimelineWindow.mockReset();
+  });
+
+  it("preserves hasOlder across unmount/remount with a warm cache and expands cleanly", async () => {
+    const older = makeEntry("c-1", "2026-01-01T00:00:00Z");
+    const newer = makeEntry("c-2", "2026-01-02T00:00:00Z");
+    apiMocks.listTimelineWindow.mockResolvedValue({ entries: [newer], hasOlder: true });
+    apiMocks.listTimeline.mockResolvedValue([older, newer]);
+
+    const qc = makeClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+
+    const first = renderHook(
+      () => useIssueTimeline("issue-1", "user-1", { recentWindowEnabled: true }),
+      { wrapper },
+    );
+    await waitFor(() => expect(first.result.current.hasOlder).toBe(true));
+    expect(first.result.current.timeline.map((e) => e.id)).toEqual(["c-2"]);
+    // Full timeline key must NOT be polluted by partial rows.
+    expect(qc.getQueryData(issueKeys.timeline("issue-1"))).toBeUndefined();
+
+    first.unmount();
+
+    // Reopen the same issue with the warm cache (staleTime: Infinity).
+    const second = renderHook(
+      () => useIssueTimeline("issue-1", "user-1", { recentWindowEnabled: true }),
+      { wrapper },
+    );
+    expect(second.result.current.hasOlder).toBe(true);
+    expect(second.result.current.timeline.map((e) => e.id)).toEqual(["c-2"]);
+    expect(apiMocks.listTimelineWindow).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await second.result.current.loadAllHistory();
+    });
+    expect(second.result.current.hasOlder).toBe(false);
+    expect(second.result.current.timeline.map((e) => e.id)).toEqual(["c-1", "c-2"]);
+  });
+
+  it("switches to full timeline when kill-switch turns off with a warm recent cache", async () => {
+    const older = makeEntry("c-1", "2026-01-01T00:00:00Z");
+    const newer = makeEntry("c-2", "2026-01-02T00:00:00Z");
+    apiMocks.listTimelineWindow.mockResolvedValue({ entries: [newer], hasOlder: true });
+    apiMocks.listTimeline.mockResolvedValue([older, newer]);
+
+    const qc = makeClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useIssueTimeline("issue-1", "user-1", { recentWindowEnabled: enabled }),
+      { initialProps: { enabled: true }, wrapper },
+    );
+    await waitFor(() => expect(result.current.hasOlder).toBe(true));
+
+    // Flip kill-switch OFF while recent cache is warm.
+    rerender({ enabled: false });
+    await waitFor(() =>
+      expect(result.current.timeline.map((e) => e.id)).toEqual(["c-1", "c-2"]),
+    );
+    expect(result.current.hasOlder).toBe(false);
+    expect(apiMocks.listTimeline).toHaveBeenCalledTimes(1);
+  });
+
+  it("patches recent cache on comment:created without creating a bogus full cache", async () => {
+    const newer = makeEntry("c-2", "2026-01-02T00:00:00Z");
+    apiMocks.listTimelineWindow.mockResolvedValue({ entries: [newer], hasOlder: true });
+
+    const qc = makeClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+
+    const { result } = renderHook(
+      () => useIssueTimeline("issue-1", "user-1", { recentWindowEnabled: true }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.hasOlder).toBe(true));
+
+    act(() => {
+      wsHandlers.get("comment:created")?.({
+        comment: {
+          id: "c-3",
+          issue_id: "issue-1",
+          author_type: "member",
+          author_id: "user-1",
+          content: "live comment",
+          parent_id: null,
+          created_at: "2026-01-03T00:00:00Z",
+          updated_at: "2026-01-03T00:00:00Z",
+          type: "comment",
+        },
+      });
+    });
+
+    await waitFor(() =>
+      expect(result.current.timeline.map((e) => e.id)).toEqual(["c-2", "c-3"]),
+    );
+    expect(result.current.hasOlder).toBe(true);
+    expect(qc.getQueryData(issueKeys.timeline("issue-1"))).toBeUndefined();
+  });
+});

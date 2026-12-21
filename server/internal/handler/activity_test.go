@@ -296,3 +296,86 @@ func TestListTimeline_EmptyIssue(t *testing.T) {
 		t.Fatalf("entries = %d, want 0", got)
 	}
 }
+
+func TestListTimeline_RecentWindowThreadAwareAndKillSwitch(t *testing.T) {
+	ctx := context.Background()
+	issueID := createIssueForTimeline(t, "Recent window thread-aware test")
+	base := time.Now().UTC().Add(-2 * time.Hour)
+
+	insertComment := func(parentID *string, body string, at time.Time) string {
+		t.Helper()
+		var id string
+		var err error
+		if parentID == nil {
+			err = testPool.QueryRow(ctx, `
+				INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type, created_at, updated_at)
+				VALUES ($1, $2, 'member', $3, $4, 'comment', $5, $5)
+				RETURNING id
+			`, issueID, testWorkspaceID, testUserID, body, at).Scan(&id)
+		} else {
+			err = testPool.QueryRow(ctx, `
+				INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type, parent_id, created_at, updated_at)
+				VALUES ($1, $2, 'member', $3, $4, 'comment', $5, $6, $6)
+				RETURNING id
+			`, issueID, testWorkspaceID, testUserID, body, *parentID, at).Scan(&id)
+		}
+		if err != nil {
+			t.Fatalf("insert comment %q: %v", body, err)
+		}
+		return id
+	}
+
+	// Thread 1: 1 root + 50 replies (51 rows total).
+	root1 := insertComment(nil, "root 1", base)
+	for i := 1; i <= 50; i++ {
+		insertComment(&root1, fmt.Sprintf("reply %d", i), base.Add(time.Duration(i)*time.Minute))
+	}
+
+	// With ?recent=50, 1 thread of 51 comments must NOT set X-Timeline-Has-Older.
+	w := httptest.NewRecorder()
+	req := newRequest("GET", "/api/issues/"+issueID+"/timeline?recent=50", nil)
+	req = withURLParam(req, "id", issueID)
+	testHandler.ListTimeline(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if got := w.Header().Get(HeaderTimelineHasOlder); got != "" {
+		t.Fatalf("%s = %q, want empty when no thread was omitted", HeaderTimelineHasOlder, got)
+	}
+	var oneThreadEntries []TimelineEntry
+	if err := json.NewDecoder(w.Body).Decode(&oneThreadEntries); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(oneThreadEntries) != 51 {
+		t.Fatalf("len(entries) = %d, want 51", len(oneThreadEntries))
+	}
+
+	// Add 2 more threads, then bump thread 1 with a newest reply.
+	root2 := insertComment(nil, "root 2", base.Add(51*time.Minute))
+	root3 := insertComment(nil, "root 3", base.Add(52*time.Minute))
+	latestReply1 := insertComment(&root1, "latest reply on root 1", base.Add(53*time.Minute))
+
+	// With ?recent=2, only the 2 most recently active threads (root1 + root3)
+	// are returned and X-Timeline-Has-Older is set because root2 was omitted.
+	w2 := httptest.NewRecorder()
+	req2 := newRequest("GET", "/api/issues/"+issueID+"/timeline?recent=2", nil)
+	req2 = withURLParam(req2, "id", issueID)
+	testHandler.ListTimeline(w2, req2)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w2.Code)
+	}
+	if got := w2.Header().Get(HeaderTimelineHasOlder); got != "true" {
+		t.Fatalf("%s = %q, want true", HeaderTimelineHasOlder, got)
+	}
+	var twoThreadEntries []TimelineEntry
+	if err := json.NewDecoder(w2.Body).Decode(&twoThreadEntries); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	ids := map[string]bool{}
+	for _, e := range twoThreadEntries {
+		ids[e.ID] = true
+	}
+	if !ids[root1] || !ids[latestReply1] || !ids[root3] || ids[root2] {
+		t.Fatalf("expected root1+latestReply1+root3 without root2; got len=%d", len(twoThreadEntries))
+	}
+}

@@ -3584,6 +3584,79 @@ describe("IssueDetail (shared)", () => {
     expect(rendered).toEqual(["comment-confirm", "comment-step2", "comment-aside", "comment-step3"]);
   });
 
+  it("expands full history and renders visibly when a projected agent reply targets an off-window trigger", async () => {
+    const offWindowTrigger: TimelineEntry = {
+      type: "comment", id: "trigger-old", actor_type: "member", actor_id: "user-1",
+      content: "Original prompt", parent_id: null,
+      created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", comment_type: "comment",
+    };
+    const agentReply: TimelineEntry = {
+      type: "comment", id: "agent-answer", actor_type: "agent", actor_id: "agent-1",
+      content: "Newest projected agent answer", parent_id: null, source_task_id: "task-proj",
+      created_at: "2026-01-20T00:00:00Z", updated_at: "2026-01-20T00:00:00Z", comment_type: "comment",
+    };
+    const windowApi = mockApiObj as Record<string, unknown>;
+    windowApi.listTimelineWindow = vi.fn().mockResolvedValue({
+      entries: [agentReply],
+      hasOlder: true,
+    });
+    mockApiObj.listTimeline.mockResolvedValue([offWindowTrigger, agentReply]);
+    mockApiObj.listTasksByIssue.mockResolvedValue([{
+      id: "task-proj", agent_id: "agent-1", runtime_id: "rt-1", issue_id: "issue-1",
+      kind: "comment", status: "completed", priority: 0,
+      dispatched_at: "2026-01-19T00:00:00Z", started_at: "2026-01-19T00:00:00Z",
+      completed_at: "2026-01-20T00:00:00Z", result: { comment: "Newest projected agent answer" }, error: null,
+      created_at: "2026-01-19T00:00:00Z", trigger_comment_id: "trigger-old", delivered_comment_ids: ["trigger-old"],
+    }]);
+
+    try {
+      renderIssueDetail();
+      await screen.findByText("Newest projected agent answer");
+      await waitFor(() => expect(mockApiObj.listTimeline).toHaveBeenCalled());
+      await screen.findByText("Original prompt");
+    } finally {
+      delete windowApi.listTimelineWindow;
+    }
+  });
+
+  it("does not loop infinitely when automatic history expansion fails and keeps manual retry", async () => {
+    const newerComment: TimelineEntry = {
+      type: "comment", id: "c-new", actor_type: "member", actor_id: "user-1",
+      content: "Recent comment", parent_id: null,
+      created_at: "2026-01-20T00:00:00Z", updated_at: "2026-01-20T00:00:00Z", comment_type: "comment",
+    };
+    const olderComment: TimelineEntry = {
+      type: "comment", id: "c-old", actor_type: "member", actor_id: "user-1",
+      content: "Older target comment", parent_id: null,
+      created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", comment_type: "comment",
+    };
+    const windowApi = mockApiObj as Record<string, unknown>;
+    windowApi.listTimelineWindow = vi.fn().mockResolvedValue({
+      entries: [newerComment],
+      hasOlder: true,
+    });
+    mockApiObj.listTimeline
+      .mockRejectedValueOnce(new Error("transient network error"))
+      .mockResolvedValue([olderComment, newerComment]);
+
+    try {
+      renderIssueDetailWithHighlight("c-old");
+      await screen.findByText("Recent comment");
+      await waitFor(() => expect(mockApiObj.listTimeline).toHaveBeenCalledTimes(1));
+      // Give React effects time to flush and verify no retry storm occurs.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(mockApiObj.listTimeline).toHaveBeenCalledTimes(1);
+
+      // Manual click on "Load older updates" retries and succeeds.
+      const btn = await screen.findByRole("button", { name: /load older updates/i });
+      fireEvent.click(btn);
+      await screen.findByText("Older target comment");
+      expect(mockApiObj.listTimeline.mock.calls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      delete windowApi.listTimelineWindow;
+    }
+  });
+
 });
 
 describe("groupSubIssuesByStage", () => {

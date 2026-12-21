@@ -17,6 +17,7 @@ import type {
   ListGroupedIssuesParams,
   ListIssuesParams,
   ListIssuesCache,
+  TimelineEntry,
 } from "../types";
 import { ALL_STATUSES } from "./config";
 import { issueColumnCategory } from "./status-category";
@@ -158,6 +159,14 @@ export const issueKeys = {
   /** Full-issue timeline (single TanStack Query, no cursor). */
   timeline: (issueId: string) =>
     [...issueKeys.timelineAll(), issueId] as const,
+  /** Prefix for recent-window timeline caches on this issue. Sits under
+   *  `timeline(issueId)` so every invalidation/removal/cancellation targeting
+   *  the issue timeline covers both full and recent caches. */
+  timelineRecentPrefix: (issueId: string) =>
+    [...issueKeys.timeline(issueId), "recent"] as const,
+  /** Recent-window timeline cache storing `{ entries, hasOlder }` together. */
+  timelineRecent: (issueId: string, recentLimit: number) =>
+    [...issueKeys.timelineRecentPrefix(issueId), recentLimit] as const,
   /** Prefix across all issues — WS task lifecycle events invalidate here so
    *  an open composer's trigger preview refreshes when an agent's queue
    *  state changes (the dedup guard makes the answer queue-dependent). */
@@ -607,6 +616,89 @@ export function issueTimelineOptions(issueId: string) {
     queryKey: issueKeys.timeline(issueId),
     queryFn: () => api.listTimeline(issueId),
   });
+}
+
+export interface TimelineWindowCache {
+  entries: TimelineEntry[];
+  hasOlder: boolean;
+}
+
+export function issueTimelineRecentOptions(issueId: string, recentLimit: number) {
+  return queryOptions<TimelineWindowCache>({
+    queryKey: issueKeys.timelineRecent(issueId, recentLimit),
+    queryFn: ({ signal }) =>
+      api.listTimelineWindow(issueId, { recent: recentLimit, signal }),
+  });
+}
+
+/**
+ * Patch both the full timeline cache (`issueKeys.timeline(issueId)`) and any
+ * cached recent-window entries (`issueKeys.timelineRecentPrefix(issueId)`).
+ *
+ * When `createFullIfMissing` is true (e.g. `comment:created` / `useCreateComment`),
+ * a missing full cache is initialized ONLY if no recent-window cache exists for
+ * this issue — preventing a live append from writing a 1-item array into the
+ * full timeline key while the user is viewing a recent window.
+ */
+export function patchIssueTimelineCaches(
+  qc: QueryClient,
+  issueId: string,
+  updater: (old: TimelineEntry[] | undefined) => TimelineEntry[] | undefined,
+  options?: { createFullIfMissing?: boolean },
+) {
+  const recentPrefix = issueKeys.timelineRecentPrefix(issueId);
+  const recentEntries = qc.getQueriesData<TimelineWindowCache>({
+    queryKey: recentPrefix,
+  });
+  let hasRecentCache = false;
+  for (const [key, data] of recentEntries) {
+    if (!data) continue;
+    hasRecentCache = true;
+    const nextEntries = updater(data.entries);
+    if (nextEntries !== data.entries && nextEntries !== undefined) {
+      qc.setQueryData<TimelineWindowCache>(key, {
+        ...data,
+        entries: nextEntries,
+      });
+    }
+  }
+
+  const fullKey = issueKeys.timeline(issueId);
+  const hasFullCache = qc.getQueryData<TimelineEntry[]>(fullKey) !== undefined;
+  if (hasFullCache || (options?.createFullIfMissing && !hasRecentCache)) {
+    qc.setQueryData<TimelineEntry[]>(fullKey, updater);
+  }
+}
+
+export interface TimelineCachesSnapshot {
+  full: TimelineEntry[] | undefined;
+  recent: Array<[readonly unknown[], TimelineWindowCache | undefined]>;
+}
+
+export function snapshotIssueTimelineCaches(
+  qc: QueryClient,
+  issueId: string,
+): TimelineCachesSnapshot {
+  return {
+    full: qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(issueId)),
+    recent: qc.getQueriesData<TimelineWindowCache>({
+      queryKey: issueKeys.timelineRecentPrefix(issueId),
+    }),
+  };
+}
+
+export function restoreIssueTimelineCaches(
+  qc: QueryClient,
+  issueId: string,
+  snapshot: TimelineCachesSnapshot | undefined,
+) {
+  if (!snapshot) return;
+  if (snapshot.full !== undefined) {
+    qc.setQueryData<TimelineEntry[]>(issueKeys.timeline(issueId), snapshot.full);
+  }
+  for (const [key, data] of snapshot.recent) {
+    qc.setQueryData(key, data);
+  }
 }
 
 export function issueReactionsOptions(issueId: string) {

@@ -1645,14 +1645,54 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
   const timelineView = useMemo(() => {
     // Group entries: top-level = activities + root comments; replies are
     // bucketed under their parent's id and rendered nested inside CommentCard.
-    // No orphan rescue needed: the timeline is fetched in full, so every
-    // reply's parent is always in the same array.
+    // Under recent-window loading, a projected agent reply (`comment-runs.ts`)
+    // or live WS reply can reference an off-window parent: detect every comment
+    // whose ancestor chain does not reach a genuine root in `displayTimeline`
+    // so (a) we trigger full-history expansion and (b) orphan roots are still
+    // rendered at top-level rather than silently disappearing.
+    const commentById = new Map<string, TimelineEntry>();
+    for (const e of displayTimeline) {
+      if (e.type === "comment") commentById.set(e.id, e);
+    }
+
+    const reachableCommentIds = new Set<string>();
+    const orphanedCommentIds: string[] = [];
+    const orphanRootIds = new Set<string>();
+    for (const c of commentById.values()) {
+      const visited = new Set<string>([c.id]);
+      let cur: TimelineEntry | undefined = c;
+      let reachesRoot = false;
+      while (cur) {
+        if (!cur.parent_id) {
+          reachesRoot = true;
+          break;
+        }
+        const parent = commentById.get(cur.parent_id);
+        if (!parent || visited.has(parent.id)) {
+          break;
+        }
+        visited.add(parent.id);
+        cur = parent;
+      }
+      if (reachesRoot) {
+        reachableCommentIds.add(c.id);
+      } else {
+        orphanedCommentIds.push(c.id);
+        if (c.parent_id && !commentById.has(c.parent_id)) {
+          orphanRootIds.add(c.id);
+        }
+      }
+    }
+
     const topLevel = displayTimeline.filter(
-      (e) => e.type === "activity" || !e.parent_id,
+      (e) =>
+        e.type === "activity" ||
+        !e.parent_id ||
+        orphanRootIds.has(e.id),
     );
     const repliesByParent = new Map<string, TimelineEntry[]>();
     for (const e of displayTimeline) {
-      if (e.type === "comment" && e.parent_id) {
+      if (e.type === "comment" && e.parent_id && !orphanRootIds.has(e.id)) {
         const list = repliesByParent.get(e.parent_id) ?? [];
         list.push(e);
         repliesByParent.set(e.parent_id, list);
@@ -1738,7 +1778,7 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
       }
     }
 
-    return { threadReplies, groups };
+    return { threadReplies, groups, reachableCommentIds, orphanedCommentIds };
   }, [displayTimeline, standaloneRuns]);
 
   // Flat array consumed by <Virtuoso>. Recomputed when timelineView.groups
@@ -2036,28 +2076,51 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
     }
   }, [isFlatTimeline, items.length, scrollContainerEl]);
 
-  // Auto-load older timeline history when in-page find opens or when a
-  // deep-linked comment sits outside the initial recent window.
+  // Auto-load older timeline history when in-page find opens, when a
+  // deep-linked comment is absent or unreachable in the projected tree, or
+  // when a projected/live reply references an off-window parent. Each trigger
+  // is attempted at most once (bounded by `autoExpandAttemptedRef`) so a
+  // transient network failure never loops indefinitely — the manual "Load
+  // older updates" banner button remains available for explicit retries.
+  const autoExpandAttemptedRef = useRef<Set<string>>(new Set());
+  const prevFindOpenRef = useRef(find.open);
+  const findOpenEpochRef = useRef(0);
+  if (find.open && !prevFindOpenRef.current) {
+    findOpenEpochRef.current += 1;
+  }
+  prevFindOpenRef.current = find.open;
+
   useEffect(() => {
-    if (!timelineHasOlder || timelineLoadingOlder) return;
+    autoExpandAttemptedRef.current.clear();
+  }, [id]);
+
+  useEffect(() => {
+    if (!timelineHasOlder || timelineLoadingOlder || timelineLoading) return;
+
+    let attemptKey: string | null = null;
     if (find.open) {
-      void loadOlderTimeline();
-      return;
-    }
-    if (
+      attemptKey = `${id}:find:${findOpenEpochRef.current}`;
+    } else if (
       highlightCommentId &&
-      !timelineLoading &&
-      !timeline.some((entry) => entry.id === highlightCommentId)
+      !timelineView.reachableCommentIds.has(highlightCommentId)
     ) {
-      void loadOlderTimeline();
+      attemptKey = `${id}:highlight:${highlightCommentId}`;
+    } else if (timelineView.orphanedCommentIds.length > 0) {
+      attemptKey = `${id}:orphan:${timelineView.orphanedCommentIds[0]}`;
     }
+
+    if (!attemptKey || autoExpandAttemptedRef.current.has(attemptKey)) return;
+    autoExpandAttemptedRef.current.add(attemptKey);
+    void loadOlderTimeline();
   }, [
+    id,
     find.open,
     highlightCommentId,
-    timeline,
     timelineLoading,
     timelineHasOlder,
     timelineLoadingOlder,
+    timelineView.reachableCommentIds,
+    timelineView.orphanedCommentIds,
     loadOlderTimeline,
   ]);
 
@@ -2389,8 +2452,17 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
 
   // The files this issue has delivered as a whole: the sidebar section, the
   // overview grid, the viewer's info panel and the comments' version badges
-  // all read this (MUL-7649).
-  const deliverableFiles = useMemo(() => collectDeliverableFiles(timeline), [timeline]);
+  // all read this (MUL-7649). When the timeline is truncated to a recent
+  // window, merge off-window comment attachments from `issueAttachments` so
+  // older deliverables and version counts remain complete.
+  const deliverableFiles = useMemo(
+    () =>
+      collectDeliverableFiles(
+        timeline,
+        timelineHasOlder ? issueAttachments : undefined,
+      ),
+    [timeline, timelineHasOlder, issueAttachments],
+  );
   const commentById = useMemo(
     () =>
       new Map(
@@ -2421,7 +2493,13 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
       }
       const rootItem = items.find((it) => it.id === commentId);
       const root = rootItem && rootItem.kind !== "activity-group" ? rootItem.entry : undefined;
-      if (!root) return;
+      if (!root) {
+        if (timelineHasOlder) {
+          setLocateRootRequest(commentId);
+          void loadOlderTimeline();
+        }
+        return;
+      }
       const collapse = useCommentCollapseStore.getState();
       if (collapse.isCollapsed(id, commentId)) collapse.toggle(id, commentId);
       if (
@@ -2433,13 +2511,26 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
       }
       setLocateRootRequest(commentId);
     },
-    [scrollContainerEl, replyToRoot, jumpToReply, items, id, expandedResolved, timelineView.threadReplies, toggleResolvedExpand],
+    [scrollContainerEl, replyToRoot, jumpToReply, items, id, expandedResolved, timelineView.threadReplies, toggleResolvedExpand, timelineHasOlder, loadOlderTimeline],
   );
   useEffect(() => {
     if (!locateRootRequest) return;
-    setLocateRootRequest(null);
-    jumpToThread(locateRootRequest);
-  }, [locateRootRequest, jumpToThread]);
+    if (replyToRoot.has(locateRootRequest)) {
+      const target = locateRootRequest;
+      setLocateRootRequest(null);
+      jumpToReply(target);
+      return;
+    }
+    if (items.some((it) => it.id === locateRootRequest)) {
+      const target = locateRootRequest;
+      setLocateRootRequest(null);
+      jumpToThread(target);
+      return;
+    }
+    if (!timelineHasOlder && !timelineLoadingOlder) {
+      setLocateRootRequest(null);
+    }
+  }, [locateRootRequest, jumpToThread, jumpToReply, replyToRoot, items, timelineHasOlder, timelineLoadingOlder]);
 
   const describeDeliverable = useDeliverableDetails({
     files: deliverableFiles,
