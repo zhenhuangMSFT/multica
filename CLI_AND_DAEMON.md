@@ -21,6 +21,68 @@ cp server/bin/multica /usr/local/bin/multica
 
 ### Update
 
+#### Windows harness updates (opt-in)
+
+Multica's own updater does not update agent executables. To manage Codex and/or
+GitHub Copilot on Windows, place `scripts/update-harness.ps1` in a persistent,
+trusted directory. Run as the daemon user with PowerShell 7.2+, Node.js, npm
+and an approved npm registry. Use a private local NTFS directory, not a shared
+workspace. Run only the commands for providers you want managed:
+
+```powershell
+pwsh -NoProfile -File .\scripts\update-harness.ps1 -Provider codex -RegisterDaily
+pwsh -NoProfile -File .\scripts\update-harness.ps1 -Provider copilot -RegisterDaily
+```
+
+Each command runs once, then registers a per-user Windows task at 03:00 local
+time (with missed starts enabled). The user must be signed in. Omit
+`-RegisterDaily` for a one-time check. To change the schedule use Task Scheduler.
+Set these paths in the daemon's startup environment for the enabled providers,
+then restart it once during an approved maintenance window:
+
+```powershell
+$env:MULTICA_CODEX_PATH = "$env:LOCALAPPDATA\Multica\harnesses\codex\current\codex.exe"
+$env:MULTICA_COPILOT_PATH = "$env:LOCALAPPDATA\Multica\harnesses\copilot\current\copilot.exe"
+```
+
+The updater selects the highest stable three-part version in the configured
+registry, never a prerelease or downgrade of the managed copy. It installs into
+a fresh prefix with npm lifecycle scripts disabled and requires a matching
+native `--version` before switching the `current` junction. This trusts the
+registry and publisher; it does not verify model access or sign in. Check the
+initial version against your existing pin before switching. Later launches
+resolve the new target; running processes keep their original files.
+
+Copilot's version probe sets `COPILOT_AUTO_UPDATE=false` only in the probe
+process so it checks the staged executable, not a cached download. Copilot
+jobs may still select a newer cached release. To run only the managed version,
+set that variable in the daemon environment too (also disables automatic
+Copilot plugin updates).
+
+Upgrades replace the live NTFS junction's reparse data in place. They never
+move `current` out of the launch path. If PowerShell cannot compile the native
+helper or NTFS rejects the change, the old target stays available. The updater
+stages the old target as `pending-rollback` and updates `previous` only after
+`current` switches. If interrupted, the next check reconciles the staged link
+before querying npm, preserving `previous` if the switch did not happen.
+
+Task names include the daemon user's Windows SID. Check status as that user
+(substitute `copilot` for `codex` as needed):
+
+```powershell
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$taskName = "Multica-Update-codex-$sid"
+Get-ScheduledTaskInfo -TaskName $taskName
+```
+
+For rollback, run `Disable-ScheduledTask -TaskName $taskName`, wait for any
+in-progress update to finish, then point the daemon at `previous` instead of
+`current` (or the original pin) and restart when drained. Old releases are
+retained; periodically remove unused prefixes only after draining and checking
+both junction targets.
+
+#### Multica CLI and daemon
+
 ```bash
 brew upgrade multica-ai/tap/multica
 ```
