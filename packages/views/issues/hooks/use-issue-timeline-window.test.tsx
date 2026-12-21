@@ -218,21 +218,53 @@ describe("useIssueTimeline recent window cache isolation", () => {
     expect(qc.getQueryData(issueKeys.timeline("issue-1"))).toBeUndefined();
 
     // The first server snapshot predated c-live and returns ONLY c-2.
-    // Because an overlapping live event landed while the fetch was pending,
-    // the hook must trigger one bounded reconciliation fetch to recover c-live.
+    // Hold the second (reconciliation) response so we can emit a second live
+    // comment (c-live-b) while that refresh is in flight, then resolve the
+    // second response with ONLY [c-2, c-live] (predating c-live-b).
     const newer = makeEntry("c-2", "2026-01-02T00:00:00Z");
-    const live = makeEntry("c-live", "2026-01-03T00:00:00Z");
-    apiMocks.listTimelineWindow.mockResolvedValue({
-      entries: [newer, live],
-      hasOlder: true,
-    });
+    const liveA = makeEntry("c-live", "2026-01-03T00:00:00Z");
+    let resolveReconcile!: (val: { entries: TimelineEntry[]; hasOlder: boolean }) => void;
+    apiMocks.listTimelineWindow.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveReconcile = resolve;
+      }),
+    );
 
     await act(async () => {
       resolveWindow({ entries: [newer], hasOlder: true });
     });
 
+    await waitFor(() => expect(apiMocks.listTimelineWindow).toHaveBeenCalledTimes(2));
+
+    // Comment B arrives while the reconciliation refresh is in flight.
+    act(() => {
+      wsHandlers.get("comment:created")?.({
+        comment: {
+          id: "c-live-b",
+          issue_id: "issue-1",
+          author_type: "member",
+          author_id: "user-1",
+          content: "arrived during reconciliation refresh",
+          parent_id: null,
+          created_at: "2026-01-04T00:00:00Z",
+          updated_at: "2026-01-04T00:00:00Z",
+          type: "comment",
+        },
+      });
+    });
+
+    // Second response contains c-2 and c-live (A) but NOT c-live-b (B).
+    // Replaying buffered in-flight patches must keep all three without starting a third fetch.
+    await act(async () => {
+      resolveReconcile({ entries: [newer, liveA], hasOlder: true });
+    });
+
     await waitFor(() =>
-      expect(result.current.timeline.map((e) => e.id)).toEqual(["c-2", "c-live"]),
+      expect(result.current.timeline.map((e) => e.id)).toEqual([
+        "c-2",
+        "c-live",
+        "c-live-b",
+      ]),
     );
     expect(result.current.hasOlder).toBe(true);
     expect(apiMocks.listTimelineWindow).toHaveBeenCalledTimes(2);

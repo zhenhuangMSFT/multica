@@ -6,7 +6,6 @@ import {
   useQueryClient,
   useMutationState,
 } from "@tanstack/react-query";
-import type { QueryClient } from "@tanstack/react-query";
 import { api } from "@multica/core/api";
 import type {
   Attachment,
@@ -90,17 +89,21 @@ function acceptsCommentRevision(
   );
 }
 
-function applyCommentSnapshot(
-  qc: QueryClient,
-  issueId: string,
+type TimelinePatch = (
+  old: TimelineEntry[] | undefined,
+) => TimelineEntry[] | undefined;
+
+const MAX_BUFFERED_TIMELINE_PATCHES = 200;
+
+function buildCommentSnapshotPatch(
   comment: Comment,
-): boolean {
-  let missingRevision = false;
-  const patched = patchIssueTimelineCaches(qc, issueId, (old) =>
+  onMissingRevision: () => void,
+): TimelinePatch {
+  return (old) =>
     old?.map((entry) => {
       if (entry.id !== comment.id) return entry;
       if (entry.revision !== undefined && comment.revision === undefined) {
-        missingRevision = true;
+        onMissingRevision();
         return entry;
       }
       return acceptsCommentRevision(entry, comment)
@@ -110,15 +113,7 @@ function applyCommentSnapshot(
             actor_avatar_url: entry.actor_avatar_url,
           }
         : entry;
-    }),
-  );
-  if (missingRevision) {
-    // During a rolling deployment, an old server may emit an unversioned
-    // snapshot after this cache has already observed a versioned one. Never
-    // overwrite the ordered value; refetch from the authoritative API instead.
-    qc.invalidateQueries({ queryKey: issueKeys.timeline(issueId) });
-  }
-  return patched;
+    });
 }
 
 export { DEFAULT_RECENT_TIMELINE_LIMIT };
@@ -175,19 +170,44 @@ export function useIssueTimeline(
   // snapshot. `pendingReconcileRef` flags that a realtime event landed while
   // both timeline caches were still pending, so the first resolved snapshot
   // triggers one bounded refresh in case the server snapshot predated the event.
+  // `inFlightPatchesRef` buffers realtime patch updaters received while any
+  // fetch or reconciliation refresh is in flight and replays them against the
+  // settled server response so overlapping events are never overwritten.
   const timelineEventVersionRef = useRef(0);
   const pendingReconcileRef = useRef(false);
+  const reconcilingRef = useRef(false);
+  const inFlightPatchesRef = useRef<TimelinePatch[]>([]);
+
+  const activeData = useWindow ? recentQuery.data : fullQuery.data;
+  const activeFetching = Boolean(
+    useWindow ? recentQuery.isFetching : fullQuery.isFetching,
+  );
+  const activeFetchingRef = useRef(activeFetching);
+  activeFetchingRef.current = activeFetching;
 
   useEffect(() => {
     pendingReconcileRef.current = false;
+    reconcilingRef.current = false;
+    inFlightPatchesRef.current = [];
   }, [issueId]);
 
-  const recordRealtimeEvent = useCallback((patched: boolean) => {
-    timelineEventVersionRef.current += 1;
-    if (!patched) {
-      pendingReconcileRef.current = true;
-    }
-  }, []);
+  const applyRealtimePatch = useCallback(
+    (patch: TimelinePatch) => {
+      timelineEventVersionRef.current += 1;
+      const patched = patchIssueTimelineCaches(qc, issueId, patch);
+      if (!patched) {
+        pendingReconcileRef.current = true;
+      }
+      if (!patched || activeFetchingRef.current || reconcilingRef.current) {
+        if (inFlightPatchesRef.current.length < MAX_BUFFERED_TIMELINE_PATCHES) {
+          inFlightPatchesRef.current.push(patch);
+        } else {
+          pendingReconcileRef.current = true;
+        }
+      }
+    },
+    [issueId, qc],
+  );
 
   // When a recent window turns out to contain the entire issue timeline,
   // mirror it into the full cache key so subsequent opens or flag toggles
@@ -199,6 +219,7 @@ export function useIssueTimeline(
       recentQuery.data &&
       !recentQuery.data.hasOlder &&
       !pendingReconcileRef.current &&
+      inFlightPatchesRef.current.length === 0 &&
       qc.getQueryData<TLCache>(issueKeys.timeline(issueId)) === undefined
     ) {
       qc.setQueryData<TLCache>(
@@ -208,25 +229,32 @@ export function useIssueTimeline(
     }
   }, [issueId, qc, recentQuery.data, useWindow]);
 
-  const activeData = useWindow ? recentQuery.data : fullQuery.data;
-  const activeFetching = useWindow
-    ? recentQuery.isFetching
-    : fullQuery.isFetching;
-
   useEffect(() => {
-    if (
-      !pendingReconcileRef.current ||
-      activeData === undefined ||
-      activeFetching
-    ) {
+    if (activeData === undefined || activeFetching) {
       return;
     }
-    pendingReconcileRef.current = false;
-    qc.invalidateQueries({
-      queryKey: useWindow
-        ? issueKeys.timelineRecentPrefix(issueId)
-        : issueKeys.timeline(issueId),
-    });
+    reconcilingRef.current = false;
+
+    if (inFlightPatchesRef.current.length > 0) {
+      const patches = inFlightPatchesRef.current.splice(0);
+      patchIssueTimelineCaches(qc, issueId, (old) => {
+        let current = old;
+        for (const patch of patches) {
+          current = patch(current);
+        }
+        return current;
+      });
+    }
+
+    if (pendingReconcileRef.current) {
+      pendingReconcileRef.current = false;
+      reconcilingRef.current = true;
+      qc.invalidateQueries({
+        queryKey: useWindow
+          ? issueKeys.timelineRecentPrefix(issueId)
+          : issueKeys.timeline(issueId),
+      });
+    }
   }, [activeData, activeFetching, issueId, qc, useWindow]);
 
   const loading = useWindow ? recentQuery.isLoading : fullQuery.isLoading;
@@ -318,22 +346,17 @@ export function useIssueTimeline(
       (payload: unknown) => {
         const { comment } = payload as CommentCreatedPayload;
         if (comment.issue_id !== issueId) return;
-        const patched = patchIssueTimelineCaches(
-          qc,
-          issueId,
-          (old) => {
-            const entry = commentToTimelineEntry(comment);
-            if (!old) return [entry];
-            if (old.some((e) => e.id === comment.id)) return old;
-            return sortTimelineEntriesAsc([...old, entry]);
-          },
-        );
-        recordRealtimeEvent(patched);
+        applyRealtimePatch((old) => {
+          const entry = commentToTimelineEntry(comment);
+          if (!old) return [entry];
+          if (old.some((e) => e.id === comment.id)) return old;
+          return sortTimelineEntriesAsc([...old, entry]);
+        });
         if (comment.attachments?.length) {
           qc.invalidateQueries({ queryKey: issueKeys.attachments(issueId) });
         }
       },
-      [qc, issueId, recordRealtimeEvent],
+      [qc, issueId, applyRealtimePatch],
     ),
   );
 
@@ -343,8 +366,15 @@ export function useIssueTimeline(
       (payload: unknown) => {
         const { comment } = payload as CommentUpdatedPayload;
         if (comment.issue_id !== issueId) return;
-        const patched = applyCommentSnapshot(qc, issueId, comment);
-        recordRealtimeEvent(patched);
+        let missingRevision = false;
+        applyRealtimePatch(
+          buildCommentSnapshotPatch(comment, () => {
+            missingRevision = true;
+          }),
+        );
+        if (missingRevision) {
+          qc.invalidateQueries({ queryKey: issueKeys.timeline(issueId) });
+        }
         if (comment.deleted_at) {
           qc.setQueryData<Attachment[]>(issueKeys.attachments(issueId), (prev) =>
             prev?.filter((a) => a.comment_id !== comment.id),
@@ -359,7 +389,7 @@ export function useIssueTimeline(
           });
         }
       },
-      [qc, issueId, recordRealtimeEvent],
+      [qc, issueId, applyRealtimePatch],
     ),
   );
 
@@ -375,9 +405,17 @@ export function useIssueTimeline(
       (payload: unknown) => {
         const { comment } = payload as CommentResolvedPayload;
         if (comment.issue_id !== issueId) return;
-        recordRealtimeEvent(applyCommentSnapshot(qc, issueId, comment));
+        let missingRevision = false;
+        applyRealtimePatch(
+          buildCommentSnapshotPatch(comment, () => {
+            missingRevision = true;
+          }),
+        );
+        if (missingRevision) {
+          qc.invalidateQueries({ queryKey: issueKeys.timeline(issueId) });
+        }
       },
-      [qc, issueId, recordRealtimeEvent],
+      [qc, issueId, applyRealtimePatch],
     ),
   );
 
@@ -387,9 +425,17 @@ export function useIssueTimeline(
       (payload: unknown) => {
         const { comment } = payload as CommentUnresolvedPayload;
         if (comment.issue_id !== issueId) return;
-        recordRealtimeEvent(applyCommentSnapshot(qc, issueId, comment));
+        let missingRevision = false;
+        applyRealtimePatch(
+          buildCommentSnapshotPatch(comment, () => {
+            missingRevision = true;
+          }),
+        );
+        if (missingRevision) {
+          qc.invalidateQueries({ queryKey: issueKeys.timeline(issueId) });
+        }
       },
-      [qc, issueId, recordRealtimeEvent],
+      [qc, issueId, applyRealtimePatch],
     ),
   );
 
@@ -403,7 +449,7 @@ export function useIssueTimeline(
         // removed, so any cached reply of a removed comment is stale: older
         // servers cascaded the delete to every descendant.
         const removedCommentIds = new Set<string>([comment_id]);
-        const patched = patchIssueTimelineCaches(qc, issueId, (old) => {
+        applyRealtimePatch((old) => {
           if (!old) return old;
           const next = removeCommentSubtree(old, comment_id);
           const keptIds = new Set(next.map((e) => e.id));
@@ -414,13 +460,12 @@ export function useIssueTimeline(
           }
           return next;
         });
-        recordRealtimeEvent(patched);
         qc.setQueryData<Attachment[]>(issueKeys.attachments(issueId), (prev) =>
           prev?.filter((a) => !a.comment_id || !removedCommentIds.has(a.comment_id)),
         );
         qc.invalidateQueries({ queryKey: issueKeys.attachments(issueId) });
       },
-      [qc, issueId, recordRealtimeEvent],
+      [qc, issueId, applyRealtimePatch],
     ),
   );
 
@@ -432,18 +477,13 @@ export function useIssueTimeline(
         if (p.issue_id !== issueId) return;
         const entry = p.entry;
         if (!entry || !entry.id) return;
-        const patched = patchIssueTimelineCaches(
-          qc,
-          issueId,
-          (old) => {
-            if (!old) return [entry];
-            if (old.some((e) => e.id === entry.id)) return old;
-            return sortTimelineEntriesAsc([...old, entry]);
-          },
-        );
-        recordRealtimeEvent(patched);
+        applyRealtimePatch((old) => {
+          if (!old) return [entry];
+          if (old.some((e) => e.id === entry.id)) return old;
+          return sortTimelineEntriesAsc([...old, entry]);
+        });
       },
-      [qc, issueId, recordRealtimeEvent],
+      [issueId, applyRealtimePatch],
     ),
   );
 
@@ -454,7 +494,7 @@ export function useIssueTimeline(
         const { reaction, issue_id, comment_revision } = payload as ReactionAddedPayload;
         if (issue_id !== issueId) return;
         let missingRevision = false;
-        const patched = patchIssueTimelineCaches(qc, issueId, (old) =>
+        applyRealtimePatch((old) =>
           old?.map((e) => {
             if (e.id !== reaction.comment_id) return e;
             if (comment_revision === undefined && e.revision !== undefined) {
@@ -475,12 +515,11 @@ export function useIssueTimeline(
             };
           }),
         );
-        recordRealtimeEvent(patched);
         if (missingRevision) {
           qc.invalidateQueries({ queryKey: issueKeys.timeline(issueId) });
         }
       },
-      [qc, issueId, recordRealtimeEvent],
+      [qc, issueId, applyRealtimePatch],
     ),
   );
 
@@ -491,7 +530,7 @@ export function useIssueTimeline(
         const p = payload as ReactionRemovedPayload;
         if (p.issue_id !== issueId) return;
         let missingRevision = false;
-        const patched = patchIssueTimelineCaches(qc, issueId, (old) =>
+        applyRealtimePatch((old) =>
           old?.map((e) => {
             if (e.id !== p.comment_id) return e;
             if (p.comment_revision === undefined && e.revision !== undefined) {
@@ -517,12 +556,11 @@ export function useIssueTimeline(
             };
           }),
         );
-        recordRealtimeEvent(patched);
         if (missingRevision) {
           qc.invalidateQueries({ queryKey: issueKeys.timeline(issueId) });
         }
       },
-      [qc, issueId, recordRealtimeEvent],
+      [qc, issueId, applyRealtimePatch],
     ),
   );
 
