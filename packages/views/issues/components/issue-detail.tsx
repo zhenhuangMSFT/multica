@@ -87,6 +87,7 @@ import { StagePicker, maxSiblingStage } from "./pickers/stage-picker";
 import { StartDatePicker } from "./pickers/start-date-picker";
 import { DueDatePicker } from "./pickers/due-date-picker";
 import { AssigneePicker } from "./pickers/assignee-picker";
+import { IssueThinkingPropRow } from "./pickers/issue-thinking-picker";
 import { LabelPicker } from "./pickers/label-picker";
 import { CustomPropertyValueEditor, CustomPropertyValueDisplay } from "./pickers/custom-property-picker";
 import { Switch } from "@multica/ui/components/ui/switch";
@@ -2676,6 +2677,12 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
           <PropRow label={t(($) => $.detail.prop_assignee)}>
             <AssigneePicker assigneeType={issue.assignee_type} assigneeId={issue.assignee_id} onUpdate={handleUpdateField} align="start" />
           </PropRow>
+          <IssueThinkingPropRow
+            assigneeType={issue.assignee_type}
+            assigneeId={issue.assignee_id}
+            thinkingLevel={issue.thinking_level}
+            onUpdate={handleUpdateField}
+          />
           <PropRow label={t(($) => $.detail.prop_project)}>
             <IssueProjectPicker
               projectId={issue.project_id}

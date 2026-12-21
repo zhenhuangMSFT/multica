@@ -1092,6 +1092,16 @@ func IsKnownServiceTier(providerType, value string) bool {
 	return providerType == "codex" && isValidDynamicThinkingValue(value)
 }
 
+// IsValidThinkingToken reports whether `value` is either empty (meaning
+// inherit/default) or a syntactically safe reasoning effort token. Used by
+// issue-level overrides when no specific runtime provider is bound yet.
+func IsValidThinkingToken(value string) bool {
+	if value == "" {
+		return true
+	}
+	return isValidDynamicThinkingValue(value)
+}
+
 func isValidDynamicThinkingValue(value string) bool {
 	if len(value) > 64 {
 		return false

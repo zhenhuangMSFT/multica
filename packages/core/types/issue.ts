@@ -208,6 +208,9 @@ export interface Issue {
   // parent assignee is woken when a stage closes while a later one waits;
   // see server/internal/service/issue_wakeup_system.go.
   stage: number | null;
+  // Per-issue reasoning effort override for agent runs (null/absent = inherit
+  // the executing agent's configured thinking_level).
+  thinking_level?: string | null;
   // Calendar days as date-only "YYYY-MM-DD" (no time, no timezone). Use the
   // helpers in @multica/core/issues/date to format/compare — never `new Date()`
   // + local formatting, which shifts the day by the viewer's offset.

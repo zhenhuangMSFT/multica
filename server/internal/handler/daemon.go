@@ -2686,6 +2686,26 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		resp.ThreadName = issue.Title
 		issueNumber = issue.Number
 
+		// Per-issue reasoning effort override: when the issue specifies a
+		// thinking_level, apply it over the agent's default for this run if
+		// the executing runtime's provider accepts the token (per-model gaps
+		// are still validated/degraded safely by the daemon). Incompatible
+		// cross-provider tokens (e.g. a mentioned agent on another provider)
+		// fall back to the agent's own thinking_level.
+		if issue.ThinkingLevel.Valid && issue.ThinkingLevel.String != "" && resp.Agent != nil {
+			resolved, applied := h.resolveIssueThinkingOverride(r.Context(), runtime, resp.Agent.ThinkingLevel, issue.ThinkingLevel)
+			if applied {
+				resp.Agent.ThinkingLevel = resolved
+			} else {
+				slog.Debug("daemon claim: issue thinking_level not supported by runtime provider; using agent default",
+					"task_id", uuidToString(task.ID),
+					"issue_id", uuidToString(task.IssueID),
+					"provider", runtime.Provider,
+					"issue_thinking_level", issue.ThinkingLevel.String,
+				)
+			}
+		}
+
 		// Issue-state delta (MUL-7344). Every field below already sits on the
 		// `issue` row this claim loaded, so this costs one extra read — the
 		// PREVIOUS run's snapshot — and never a second GetIssue.

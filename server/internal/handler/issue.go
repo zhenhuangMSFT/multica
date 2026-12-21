@@ -79,6 +79,9 @@ type IssueResponse struct {
 	// groups (null = unstaged). See service/issue_wakeup_system.go for how a
 	// closed stage wakes the parent's assignee.
 	Stage     *int32  `json:"stage"`
+	// ThinkingLevel overrides the assigned agent's default reasoning effort for
+	// runs on this issue (null = inherit agent default).
+	ThinkingLevel *string `json:"thinking_level"`
 	StartDate *string `json:"start_date"`
 	DueDate   *string `json:"due_date"`
 	CreatedAt string  `json:"created_at"`
@@ -494,6 +497,7 @@ func issueToResponse(i db.Issue, issuePrefix string) IssueResponse {
 		ProjectID:          uuidToPtr(i.ProjectID),
 		Position:           i.Position,
 		Stage:              int4ToPtr(i.Stage),
+		ThinkingLevel:      textToPtr(i.ThinkingLevel),
 		StartDate:          dateToPtr(i.StartDate),
 		DueDate:            dateToPtr(i.DueDate),
 		CreatedAt:          timestampToString(i.CreatedAt),
@@ -532,6 +536,7 @@ func issueListRowToResponse(i db.ListIssuesRow, issuePrefix string) IssueRespons
 		ProjectID:          uuidToPtr(i.ProjectID),
 		Position:           i.Position,
 		Stage:              int4ToPtr(i.Stage),
+		ThinkingLevel:      textToPtr(i.ThinkingLevel),
 		StartDate:          dateToPtr(i.StartDate),
 		DueDate:            dateToPtr(i.DueDate),
 		CreatedAt:          timestampToString(i.CreatedAt),
@@ -602,6 +607,7 @@ func openIssueRowToResponse(i db.ListOpenIssuesRow, issuePrefix string) IssueRes
 		ProjectID:          uuidToPtr(i.ProjectID),
 		Position:           i.Position,
 		Stage:              int4ToPtr(i.Stage),
+		ThinkingLevel:      textToPtr(i.ThinkingLevel),
 		StartDate:          dateToPtr(i.StartDate),
 		DueDate:            dateToPtr(i.DueDate),
 		CreatedAt:          timestampToString(i.CreatedAt),
@@ -1092,7 +1098,7 @@ func buildSearchQuery(phrase string, terms []string, queryNum int, hasNum bool, 
 		i.assignee_type, i.assignee_id, i.creator_type, i.creator_id,
 		i.parent_issue_id, i.acceptance_criteria, i.context_refs, i.position,
 		i.start_date, i.due_date, i.created_at, i.updated_at, i.last_activity_at, i.number, i.project_id,
-		i.revision, i.duplicate_of_issue_id,
+		i.revision, i.duplicate_of_issue_id, i.thinking_level,
 		pc.match_source,
 		COALESCE(c.content, '') AS matched_comment_content
 	FROM page_candidates pc
@@ -1192,6 +1198,7 @@ func (h *Handler) SearchIssues(w http.ResponseWriter, r *http.Request) {
 				&sr.issue.ProjectID,
 				&sr.issue.Revision,
 				&sr.issue.DuplicateOfIssueID,
+				&sr.issue.ThinkingLevel,
 				&sr.matchSource,
 				&sr.matchedCommentContent,
 			); err != nil {
@@ -1754,7 +1761,7 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 	query := fmt.Sprintf(`SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority,
        i.assignee_type, i.assignee_id, i.creator_type, i.creator_id,
        i.parent_issue_id, i.position, i.start_date, i.due_date, i.created_at, i.updated_at, i.last_activity_at, i.number, i.project_id, i.metadata, i.stage, i.properties,
-	   i.revision, i.duplicate_of_issue_id
+	   i.revision, i.duplicate_of_issue_id, i.thinking_level
 FROM issue i
 WHERE %s
 ORDER BY %s
@@ -1796,6 +1803,7 @@ LIMIT %s OFFSET %s`, whereSql, orderBy, limitRef, offsetRef)
 			&row.Properties,
 			&row.Revision,
 			&row.DuplicateOfIssueID,
+			&row.ThinkingLevel,
 		); err != nil {
 			slog.Warn("ListIssues scan failed", "error", err)
 			writeError(w, http.StatusInternalServerError, "failed to list issues")
@@ -2354,7 +2362,7 @@ WITH ranked AS (
 		i.id, i.workspace_id, i.title, i.description, i.status, i.priority,
 		i.assignee_type, i.assignee_id, i.creator_type, i.creator_id,
 		i.parent_issue_id, i.position, i.start_date, i.due_date, i.created_at, i.updated_at, i.last_activity_at,
-		i.number, i.project_id, i.metadata, i.stage, i.properties, i.revision, i.duplicate_of_issue_id,
+		i.number, i.project_id, i.metadata, i.stage, i.properties, i.revision, i.duplicate_of_issue_id, i.thinking_level,
 		COUNT(*) OVER (PARTITION BY i.assignee_type, i.assignee_id) AS group_total,
 		ROW_NUMBER() OVER (
 			PARTITION BY i.assignee_type, i.assignee_id
@@ -2367,7 +2375,7 @@ SELECT
 	id, workspace_id, title, description, status, priority,
 	assignee_type, assignee_id, creator_type, creator_id,
 	parent_issue_id, position, start_date, due_date, created_at, updated_at, last_activity_at,
-	number, project_id, metadata, stage, properties, revision, duplicate_of_issue_id, group_total
+	number, project_id, metadata, stage, properties, revision, duplicate_of_issue_id, thinking_level, group_total
 FROM ranked
 WHERE rn > %s AND rn <= %s + %s
 ORDER BY
@@ -2417,6 +2425,7 @@ ORDER BY
 			&row.Properties,
 			&row.Revision,
 			&row.DuplicateOfIssueID,
+			&row.ThinkingLevel,
 			&row.GroupTotal,
 		); err != nil {
 			slog.Warn("ListGroupedIssues scan failed", "error", err)
@@ -3037,6 +3046,7 @@ type CreateIssueRequest struct {
 	ParentIssueID *string  `json:"parent_issue_id"`
 	ProjectID     *string  `json:"project_id"`
 	Stage         *int32   `json:"stage,omitempty"`
+	ThinkingLevel *string  `json:"thinking_level,omitempty"`
 	StartDate     *string  `json:"start_date"`
 	DueDate       *string  `json:"due_date"`
 	AttachmentIDs []string `json:"attachment_ids,omitempty"`
@@ -3335,6 +3345,12 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	thinkingLevel, tlStatus, tlMsg := h.validateIssueThinkingLevel(r.Context(), req.ThinkingLevel, assigneeType, assigneeID)
+	if tlStatus != 0 {
+		writeError(w, tlStatus, tlMsg)
+		return
+	}
+
 	var startDate pgtype.Date
 	if req.StartDate != nil && *req.StartDate != "" {
 		d, err := util.ParseCalendarDate(*req.StartDate)
@@ -3443,6 +3459,7 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.IssueService.Create(r.Context(), service.IssueCreateParams{
 		WorkspaceID:    wsUUID,
+		ThinkingLevel:  thinkingLevel,
 		Title:          req.Title,
 		Description:    ptrToText(req.Description),
 		Status:         status,
@@ -3562,6 +3579,7 @@ type UpdateIssueRequest struct {
 	ParentIssueID   *string  `json:"parent_issue_id"`
 	ProjectID       *string  `json:"project_id"`
 	Stage           *int32   `json:"stage"`
+	ThinkingLevel   *string  `json:"thinking_level"`
 	// AttachmentIDs lets the description editor bind newly uploaded files to
 	// this issue so they surface in `GET /api/issues/:id/attachments` and the
 	// editor's preview Eye keeps working past a refresh. Existing bindings
@@ -3671,6 +3689,59 @@ func refreshUntouchedNullableIssueParams(params *db.UpdateIssueParams, current d
 	if _, touched := rawFields["stage"]; !touched {
 		params.Stage = current.Stage
 	}
+	if _, touched := rawFields["thinking_level"]; !touched {
+		params.ThinkingLevel = current.ThinkingLevel
+	}
+}
+
+// validateIssueThinkingLevel validates a caller-supplied issue thinking_level.
+// Nil or empty clears the override (inherit the agent's default). Non-empty
+// values must always be syntactically valid tokens, and when the issue is
+// assigned to an agent they are also validated against that agent's runtime
+// provider and model gate. Unassigned, member, and squad issues accept any
+// valid token and fall back safely per runtime at claim time.
+func (h *Handler) validateIssueThinkingLevel(ctx context.Context, thinkingLevel *string, assigneeType pgtype.Text, assigneeID pgtype.UUID) (pgtype.Text, int, string) {
+	if thinkingLevel == nil {
+		return pgtype.Text{Valid: false}, 0, ""
+	}
+	val := strings.TrimSpace(*thinkingLevel)
+	if val == "" {
+		return pgtype.Text{Valid: false}, 0, ""
+	}
+	if !agentpkg.IsValidThinkingToken(val) {
+		return pgtype.Text{}, http.StatusBadRequest, "invalid thinking_level"
+	}
+	if assigneeType.Valid && assigneeType.String == "agent" && assigneeID.Valid && h.Queries != nil {
+		ag, err := h.Queries.GetAgent(ctx, assigneeID)
+		if err == nil {
+			rt, rerr := h.Queries.GetAgentRuntime(ctx, ag.RuntimeID)
+			if rerr == nil {
+				if !agentpkg.IsKnownThinkingValue(rt.Provider, val) ||
+					h.acpThinkingDecision(ctx, rt.Provider, rt.ID) == acpEffortAbsent {
+					return pgtype.Text{}, http.StatusBadRequest, fmt.Sprintf("thinking_level %q is not supported for provider %q", val, rt.Provider)
+				}
+				if ag.Model.String == "" && agentpkg.ThinkingLevelRejectedWithoutModel(rt.Provider) {
+					return pgtype.Text{}, http.StatusBadRequest, "thinking_level requires a model to be selected for this agent"
+				}
+			}
+		}
+	}
+	return pgtype.Text{String: val, Valid: true}, 0, ""
+}
+
+// resolveIssueThinkingOverride resolves the effective thinking_level sent in a
+// claimed task's agent payload. When the issue specifies a non-empty override
+// accepted by the executing runtime's provider, it overrides the agent's
+// default for this run; otherwise the agent's own thinking_level is preserved.
+func (h *Handler) resolveIssueThinkingOverride(ctx context.Context, runtime db.AgentRuntime, agentThinking string, issueThinking pgtype.Text) (string, bool) {
+	if !issueThinking.Valid || issueThinking.String == "" {
+		return agentThinking, false
+	}
+	if agentpkg.IsKnownThinkingValue(runtime.Provider, issueThinking.String) &&
+		h.acpThinkingDecision(ctx, runtime.Provider, runtime.ID) != acpEffortAbsent {
+		return issueThinking.String, true
+	}
+	return agentThinking, false
 }
 
 var errIssueFieldConflict = errors.New("issue text field conflict")
@@ -3831,6 +3902,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		ParentIssueID: prevIssue.ParentIssueID,
 		ProjectID:     prevIssue.ProjectID,
 		Stage:         prevIssue.Stage,
+		ThinkingLevel: prevIssue.ThinkingLevel,
 		// Checked against the locked rows in updateIssueWithStatusGuard.
 		DuplicateOfIssueID: duplicateOfID,
 	}
@@ -4028,6 +4100,14 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 			writeError(w, status, msg)
 			return
 		}
+	}
+	if _, ok := rawFields["thinking_level"]; ok {
+		tl, status, msg := h.validateIssueThinkingLevel(r.Context(), req.ThinkingLevel, params.AssigneeType, params.AssigneeID)
+		if status != 0 {
+			writeError(w, status, msg)
+			return
+		}
+		params.ThinkingLevel = tl
 	}
 
 	attachmentIDs, ok := parseUUIDSliceOrBadRequest(w, req.AttachmentIDs, "attachment_ids")
@@ -4720,6 +4800,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			ParentIssueID: prevIssue.ParentIssueID,
 			ProjectID:     prevIssue.ProjectID,
 			Stage:         prevIssue.Stage,
+			ThinkingLevel: prevIssue.ThinkingLevel,
 		}
 
 		if req.Updates.Title != nil {
@@ -4830,6 +4911,13 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			} else {
 				params.Stage = pgtype.Int4{Valid: false} // explicit null = unstage
 			}
+		}
+		if _, ok := rawUpdates["thinking_level"]; ok {
+			tl, status, _ := h.validateIssueThinkingLevel(r.Context(), req.Updates.ThinkingLevel, params.AssigneeType, params.AssigneeID)
+			if status != 0 {
+				continue
+			}
+			params.ThinkingLevel = tl
 		}
 
 		// Validate the resulting assignee pair when this batch update touches
