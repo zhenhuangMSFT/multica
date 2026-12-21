@@ -9,11 +9,12 @@ import { ApiError } from "@multica/core/api";
 import { renderWithI18n } from "../test/i18n";
 import { AppSidebar } from "./app-sidebar";
 
-const { appForeground, chatSessions, chatStore, detail, deletePin, invitationApi, navigation, pins, sidebarState, summary, workspaces } = vi.hoisted(() => ({
+const { appForeground, chatSessions, chatStore, detail, deletePin, invitationApi, navigation, pendingDecisions, pins, sidebarState, summary, workspaces } = vi.hoisted(() => ({
   appForeground: { current: true },
   sidebarState: { setOpenMobile: vi.fn() },
   chatSessions: { current: [] as { id?: string; unread_count?: number }[] },
   chatStore: { current: { activeSessionId: null as string | null, isOpen: false } },
+  pendingDecisions: { current: { count: 0, hasMore: false } },
   detail: { current: { isPending: false, isError: false, data: null as unknown, error: null as unknown } },
   deletePin: vi.fn(),
   // Captures the sidebar's invitation accept/decline mutations so the
@@ -178,6 +179,9 @@ vi.mock("@multica/core/inbox/queries", () => ({
   ) => entries.some((s) => s.workspace_id !== currentWsId && s.count > 0),
   unreadWorkspaceIds: (entries: { workspace_id: string; count: number }[]) =>
     new Set(entries.filter((s) => s.count > 0).map((s) => s.workspace_id)),
+}));
+vi.mock("@multica/core/decisions/queries", () => ({
+  usePendingDecisionCount: () => pendingDecisions.current,
 }));
 vi.mock("@multica/core/issues/queries", () => ({ issueDetailOptions: () => ({ queryKey: ["issue"] }) }));
 vi.mock("@multica/core/issues/stores/create-mode-store", () => ({
@@ -502,6 +506,39 @@ describe("personal nav — Chat", () => {
     appForeground.current = false;
     const { container } = render(<AppSidebar />);
     expect(chatBadge(container)).toHaveAttribute("aria-label", "5");
+  });
+});
+
+describe("personal nav — Decisions", () => {
+  beforeEach(() => {
+    pendingDecisions.current = { count: 0, hasMore: false };
+    summary.current = [];
+    chatSessions.current = [];
+    navigation.current = { pathname: "/acme/issues" };
+  });
+
+  const decisionsNav = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>('button[data-href="/acme/decisions"]');
+  const decisionsBadge = (container: HTMLElement) =>
+    decisionsNav(container)?.querySelector("number-flow-react") ?? null;
+
+  it("shows no badge when there are no pending decisions", () => {
+    const { container } = render(<AppSidebar />);
+    expect(decisionsBadge(container)).toBeNull();
+  });
+
+  it("badges the Decisions nav with the pending decisions count and keeps it static", () => {
+    pendingDecisions.current = { count: 4, hasMore: false };
+    const { container } = render(<AppSidebar />);
+    const badge = decisionsBadge(container) as (HTMLElement & { animated?: boolean }) | null;
+    expect(badge).toHaveAttribute("aria-label", "4");
+    expect(badge?.animated).toBe(false);
+  });
+
+  it("caps the Decisions badge with a plus suffix when more pages remain", () => {
+    pendingDecisions.current = { count: 50, hasMore: true };
+    const { container } = render(<AppSidebar />);
+    expect(decisionsBadge(container)).toHaveAttribute("aria-label", "50+");
   });
 });
 

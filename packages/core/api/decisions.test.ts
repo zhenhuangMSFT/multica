@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiClient } from "./client";
+import { countPendingDecisions } from "../decisions/queries";
+import { DecisionSchema } from "../decisions/schema";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -106,4 +108,25 @@ it("dismisses and withdraws decisions and parses history and stale fields", asyn
   const pending = await client.listDecisions("pending");
   expect(pending.items[0]?.stale).toBe(true);
   expect(pending.items[0]?.stale_preview).toBe("Go ahead with option B");
+});
+
+it("counts unique pending decisions across pages and tracks pagination overflow", () => {
+  expect(countPendingDecisions(undefined)).toEqual({ count: 0, hasMore: false });
+  const itemA = DecisionSchema.parse({ ...decision, id: "decision-a" });
+  const itemB = DecisionSchema.parse({ ...decision, id: "decision-b" });
+  expect(
+    countPendingDecisions({
+      pageParams: ["", "1:decision-a"],
+      pages: [
+        { items: [itemA], next_cursor: "1:decision-a" },
+        { items: [itemA, itemB], next_cursor: "2:decision-b" },
+      ],
+    }),
+  ).toEqual({ count: 2, hasMore: true });
+  expect(
+    countPendingDecisions({
+      pageParams: [""],
+      pages: [{ items: [itemA, itemB], next_cursor: "" }],
+    }),
+  ).toEqual({ count: 2, hasMore: false });
 });

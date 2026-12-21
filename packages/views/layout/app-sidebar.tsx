@@ -69,6 +69,7 @@ import { workspaceListOptions, myInvitationListOptions, workspaceKeys } from "@m
 import { resolvePublicFileUrl } from "@multica/core/workspace/avatar-url";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { inboxUnreadSummaryEnabled, inboxUnreadSummaryOptions, useInboxUnreadCount, hasOtherWorkspaceUnread, unreadWorkspaceIds } from "@multica/core/inbox/queries";
+import { usePendingDecisionCount } from "@multica/core/decisions/queries";
 import { chatSessionsOptions } from "@multica/core/chat/queries";
 import { countUnreadChatMessages } from "@multica/core/chat/unread";
 import { useChatStore } from "@multica/core/chat";
@@ -464,6 +465,13 @@ export function AppSidebar({ topSlot, searchSlot, headerClassName, headerStyle }
   // for the switcher dot, so the count costs no request of its own — it used
   // to download the whole inbox list here just to count it (MUL-6967).
   const unreadCount = useInboxUnreadCount(wsId);
+  // Decisions tab pending badge. Shares the exact same pending-list query
+  // cache with DecisionsPage so entering Decisions is instant and realtime
+  // invalidations keep the badge live.
+  const {
+    count: pendingDecisionsCount,
+    hasMore: hasMorePendingDecisions,
+  } = usePendingDecisionCount(wsId ?? "", userId ?? "");
   // Chat tab unread badge: IM-style total of unread *messages* across chat
   // threads (countUnreadChatMessages is the shared definition — mobile's tab
   // badge derives from the same function, keeping the platforms in agreement).
@@ -792,6 +800,27 @@ export function AppSidebar({ topSlot, searchSlot, headerClassName, headerStyle }
                         {item.key === "inbox" && unreadCount > 0 && (
                           <CappedNumberFlow
                             value={unreadCount}
+                            animated={false}
+                            className="ml-auto text-caption"
+                          />
+                        )}
+                        {item.key === "decisions" && pendingDecisionsCount > 0 && (
+                          <CappedNumberFlow
+                            value={
+                              hasMorePendingDecisions
+                                ? Math.min(pendingDecisionsCount, 99) + 1
+                                : pendingDecisionsCount
+                            }
+                            max={
+                              hasMorePendingDecisions
+                                ? Math.min(pendingDecisionsCount, 99)
+                                : 99
+                            }
+                            aria-label={
+                              hasMorePendingDecisions
+                                ? `${Math.min(pendingDecisionsCount, 99)}+`
+                                : undefined
+                            }
                             animated={false}
                             className="ml-auto text-caption"
                           />

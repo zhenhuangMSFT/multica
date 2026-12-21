@@ -1,8 +1,21 @@
-import { infiniteQueryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  useInfiniteQuery,
+  useMutation,
+  useQueryClient,
+  type InfiniteData,
+} from "@tanstack/react-query";
 import { api } from "../api";
 import { useWorkspaceId } from "../hooks";
 import { issueKeys } from "../issues/queries";
-import type { AnswerDecision, DecisionState, DismissDecision, RequestDecision, WithdrawDecision } from "./schema";
+import type {
+  AnswerDecision,
+  DecisionPage,
+  DecisionState,
+  DismissDecision,
+  RequestDecision,
+  WithdrawDecision,
+} from "./schema";
 
 export const decisionKeys = {
   all: (wsId: string) => ["decisions", wsId] as const,
@@ -20,6 +33,34 @@ export function decisionListOptions(wsId: string, userId: string, state: Decisio
     staleTime: 30_000,
     refetchOnWindowFocus: true,
   });
+}
+
+export function countPendingDecisions(data: InfiniteData<DecisionPage> | undefined): {
+  count: number;
+  hasMore: boolean;
+} {
+  if (!data || data.pages.length === 0) {
+    return { count: 0, hasMore: false };
+  }
+  const seen = new Set<string>();
+  for (const page of data.pages) {
+    for (const item of page.items) {
+      seen.add(item.id);
+    }
+  }
+  const lastPage = data.pages[data.pages.length - 1];
+  return {
+    count: seen.size,
+    hasMore: Boolean(lastPage?.next_cursor),
+  };
+}
+
+export function usePendingDecisionCount(wsId: string, userId: string): {
+  count: number;
+  hasMore: boolean;
+} {
+  const { data } = useInfiniteQuery(decisionListOptions(wsId, userId, "pending"));
+  return countPendingDecisions(data);
 }
 
 export function useRequestDecision() {
