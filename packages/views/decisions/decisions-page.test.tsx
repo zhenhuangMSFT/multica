@@ -219,10 +219,11 @@ it("dismisses a pending decision in one click without dispatching an agent", asy
   await waitFor(() => expect(screen.queryByRole("button", { name: /^Go$/ })).not.toBeInTheDocument());
 });
 
-it("shows a stale indicator with owner comment preview and a direct dismiss action", async () => {
+it("shows a stale indicator with owner comment preview and keeps dismiss in the form action row", async () => {
   vi.spyOn(api, "listDecisions").mockResolvedValue({
     items: [{
       ...decision,
+      kind: "input",
       stale: true,
       stale_reason: "owner_commented",
       stale_preview: "Looks good, please proceed with staging",
@@ -234,7 +235,10 @@ it("shows a stale indicator with owner comment preview and a direct dismiss acti
   await screen.findByText(inbox.decisions.stale_notice);
   expect(screen.getByText("Looks good, please proceed with staging")).toBeInTheDocument();
   const staleBanner = screen.getByRole("note");
-  fireEvent.click(within(staleBanner).getByRole("button", { name: "Dismiss" }));
+  expect(within(staleBanner).queryByRole("button", { name: "Dismiss" })).toBeNull();
+  const submitButton = screen.getByRole("button", { name: "Submit input" });
+  const dismissButton = within(submitButton.parentElement!).getByRole("button", { name: "Dismiss" });
+  fireEvent.click(dismissButton);
   await screen.findByText(inbox.decisions.dismissed_receipt);
   expect(dismiss).toHaveBeenCalledWith({ issueId: "issue-1", decisionId: "decision-1", reason: "" });
 });

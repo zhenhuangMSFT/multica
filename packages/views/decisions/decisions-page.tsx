@@ -72,12 +72,7 @@ function DecisionCard({ decision, onResolved, inline = false }: { decision: Deci
       </div>
       {pending && decision.stale && (
         <div role="note" data-stale="true" className="mt-3 space-y-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-caption">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <strong className="font-medium text-foreground">{t(($) => $.decisions.stale_notice)}</strong>
-            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={dismiss}>
-              {t(($) => $.decisions.dismiss)}
-            </Button>
-          </div>
+          <strong className="block font-medium text-foreground">{t(($) => $.decisions.stale_notice)}</strong>
           <p className="text-muted-foreground">{staleDetail}</p>
           {decision.stale_preview && (
             <blockquote className="border-l-2 border-amber-500/50 pl-2 whitespace-pre-wrap break-words text-foreground">
@@ -129,8 +124,8 @@ function DecisionCard({ decision, onResolved, inline = false }: { decision: Deci
                 {choices ? t(($) => $.decisions.submit_choice) : t(($) => $.decisions.submit)}
               </Button>
             )}
-            {knownKind && !decision.stale && (
-              <Button type="button" variant="ghost" disabled={busy} onClick={dismiss}>
+            {knownKind && (
+              <Button type="button" variant="outline" disabled={busy} onClick={dismiss}>
                 {t(($) => $.decisions.dismiss)}
               </Button>
             )}
