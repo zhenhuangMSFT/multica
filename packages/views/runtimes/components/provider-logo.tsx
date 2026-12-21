@@ -386,6 +386,25 @@ function ZeroClawLogo({ className }: { className: string }) {
   );
 }
 
+// Freehand: crisp freehand brush stroke / F-inspired calligraphic mark.
+function FreehandLogo({ className }: { className: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M5 19c2-6 5-12 14-14" />
+      <path d="M7 13h8" />
+      <path d="M15 5l4 0" />
+    </svg>
+  );
+}
+
 export function ProviderLogo({
   provider,
   className = "h-4 w-4",
@@ -447,6 +466,8 @@ export function ProviderLogo({
       return <DimLogo className={className} />;
     case "zeroclaw":
       return <ZeroClawLogo className={className} />;
+    case "freehand":
+      return <FreehandLogo className={className} />;
     default:
       return <Monitor className={className} />;
   }

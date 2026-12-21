@@ -15,6 +15,7 @@ func TestNormalizeRuntimeProviderRecognizesKnownProviders(t *testing.T) {
 		{input: "DSH", want: "dsh"},
 		{input: "Dim", want: "dim"},
 		{input: "ZeroClaw", want: "zeroclaw"},
+		{input: "Freehand", want: "freehand"},
 		{input: "CodeArts", want: "codearts"},
 	}
 	for _, tt := range tests {

@@ -250,6 +250,12 @@ func localSkillRootsForProvider(provider string) ([]localSkillRoot, bool, error)
 				configHome = filepath.Join(home, ".config")
 			}
 			providerRoot = filepath.Join(configHome, "muse", "skills")
+		case "freehand":
+			freehandHome := os.Getenv("FREEHAND_HOME")
+			if freehandHome == "" {
+				freehandHome = filepath.Join(home, ".freehand")
+			}
+			providerRoot = filepath.Join(freehandHome, "skills")
 		default:
 			return nil, false, nil
 		}

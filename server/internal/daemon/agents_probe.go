@@ -337,6 +337,11 @@ var probeAgentCLIs = func() map[string]AgentEntry {
 	if e, ok := probe("MULTICA_ZEROCLAW_PATH", "zeroclaw", ""); ok {
 		agents["zeroclaw"] = e
 	}
+	// Freehand (`freehand`) is Microsoft's coding agent CLI, driven over ACP
+	// via `freehand [--model <id>] acp`.
+	if e, ok := probe("MULTICA_FREEHAND_PATH", "freehand", "MULTICA_FREEHAND_MODEL"); ok {
+		agents["freehand"] = e
+	}
 	return agents
 }
 

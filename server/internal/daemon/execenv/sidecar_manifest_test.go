@@ -159,6 +159,7 @@ var allFileBasedProviders = []string{
 	"dsh",
 	"dim",
 	"zeroclaw",
+	"freehand",
 	"kiro",
 	"antigravity",
 	"qwen",

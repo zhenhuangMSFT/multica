@@ -345,6 +345,11 @@ func ListModels(ctx context.Context, providerType string, runtimeCmd Command) (C
 		// ModelSelectionSupported. Return an empty list rather than spawning
 		// an ACP subprocess that can only ever come back empty.
 		return Catalog{Models: []Model{}}, nil
+	case "freehand":
+		// Freehand's ACP server does not expose a model catalog RPC. Model
+		// selection is still supported via manual entry (--model <id> before
+		// `acp` for new sessions).
+		return Catalog{Models: []Model{}}, nil
 	default:
 		return Catalog{}, fmt.Errorf("unknown agent type: %q", providerType)
 	}
