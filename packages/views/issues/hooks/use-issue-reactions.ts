@@ -11,11 +11,28 @@ import { issueReactionsOptions, issueKeys } from "@multica/core/issues/queries";
 import { useToggleIssueReaction, type ToggleIssueReactionVars } from "@multica/core/issues/mutations";
 import { useWSEvent, useWSReconnect } from "@multica/core/realtime";
 
-export function useIssueReactions(issueId: string, userId?: string) {
+export interface UseIssueReactionsOptions {
+  initialReactions?: IssueReaction[];
+  initialDataUpdatedAt?: number;
+  enabled?: boolean;
+}
+
+export function useIssueReactions(
+  issueId: string,
+  userId?: string,
+  options?: UseIssueReactionsOptions,
+) {
   const qc = useQueryClient();
-  const { data: serverReactions = [], isLoading: loading } = useQuery(
-    issueReactionsOptions(issueId),
-  );
+  const { data: serverReactions = [], isLoading: loading } = useQuery({
+    ...issueReactionsOptions(issueId),
+    ...(options?.initialReactions !== undefined
+      ? {
+          initialData: options.initialReactions,
+          initialDataUpdatedAt: options.initialDataUpdatedAt,
+        }
+      : {}),
+    enabled: options?.enabled ?? true,
+  });
 
   const toggleMutation = useToggleIssueReaction(issueId);
 

@@ -116,6 +116,47 @@ describe("ApiClient schema fallback", () => {
     });
   });
 
+  describe("listTimelineWindow", () => {
+    it("reads X-Timeline-Has-Older header and passes recent query param", async () => {
+      const fetchMock = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify([
+            {
+              type: "comment",
+              id: "c-2",
+              actor_type: "member",
+              actor_id: "u-1",
+              created_at: "2026-01-02T00:00:00Z",
+            },
+          ]),
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Timeline-Has-Older": "true",
+            },
+          },
+        ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const client = new ApiClient("https://api.example.test");
+      const result = await client.listTimelineWindow("issue-1", { recent: 50 });
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://api.example.test/api/issues/issue-1/timeline?recent=50",
+        expect.any(Object),
+      );
+      expect(result.hasOlder).toBe(true);
+      expect(result.entries).toHaveLength(1);
+    });
+
+    it("falls back to empty entries when windowed response is malformed", async () => {
+      stubFetchJson({ wrong: "shape" });
+      const client = new ApiClient("https://api.example.test");
+      const result = await client.listTimelineWindow("issue-1", { recent: 50 });
+      expect(result).toEqual({ entries: [], hasOlder: false });
+    });
+  });
+
   describe("listIssues", () => {
     it("falls back to an empty list when the response is malformed", async () => {
       // `issues` having the wrong type triggers the fallback. An object

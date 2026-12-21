@@ -1752,6 +1752,28 @@ export class ApiClient {
     });
   }
 
+  async listTimelineWindow(
+    issueId: string,
+    options: { recent?: number; signal?: AbortSignal } = {},
+  ): Promise<{ entries: TimelineEntry[]; hasOlder: boolean }> {
+    const path =
+      options.recent !== undefined
+        ? `/api/issues/${issueId}/timeline?recent=${encodeURIComponent(String(options.recent))}`
+        : `/api/issues/${issueId}/timeline`;
+    const response = await this.fetchRaw(path, { signal: options.signal });
+    const raw: unknown = await response.json();
+    const entries = parseWithFallback(
+      raw,
+      TimelineEntriesSchema,
+      EMPTY_TIMELINE_ENTRIES,
+      { endpoint: "GET /api/issues/:id/timeline" },
+    );
+    return {
+      entries,
+      hasOlder: response.headers.get("X-Timeline-Has-Older") === "true",
+    };
+  }
+
   async getAssigneeFrequency(): Promise<AssigneeFrequencyEntry[]> {
     return this.fetch("/api/assignee-frequency");
   }

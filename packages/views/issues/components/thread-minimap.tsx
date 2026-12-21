@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, ChevronRight } from "lucide-react";
+import { ArrowDown, ArrowUp, CheckCircle2, ChevronRight } from "lucide-react";
 import type { TimelineEntry } from "@multica/core/types";
 import { isDeletedComment } from "@multica/core/issues/comment-deletion";
 import { useActorName } from "@multica/core/workspace/hooks";
@@ -125,6 +125,10 @@ interface ThreadMinimapProps {
   scrollContainerEl: HTMLElement | null;
   /** Called with a thread root id or a reply id. */
   onJump: (commentId: string) => void;
+  /** Optional pinned top (description) anchor action. */
+  onJumpToTop?: () => void;
+  /** Optional pinned bottom (latest) anchor action. */
+  onJumpToLatest?: () => void;
   /** Positioning within the page (e.g. `absolute right-3 top-12 bottom-0`) — owned by the caller, like FindBar. */
   className?: string;
 }
@@ -299,6 +303,8 @@ export function ThreadMinimap({
   threads,
   scrollContainerEl,
   onJump,
+  onJumpToTop,
+  onJumpToLatest,
   className,
 }: ThreadMinimapProps) {
   const { t } = useT("issues");
@@ -570,6 +576,17 @@ export function ThreadMinimap({
       // collapse bars z-20), which jumping into a resolved thread now pins.
       className={cn("pointer-events-none z-30 flex flex-col justify-center py-6", className)}
     >
+      {onJumpToTop && (
+        <button
+          type="button"
+          onClick={onJumpToTop}
+          title={t(($) => $.detail.jump_to_top_title)}
+          aria-label={t(($) => $.detail.jump_to_top_title)}
+          className="pointer-events-auto mb-1 flex h-5 w-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <ArrowUp className="h-3 w-3" aria-hidden="true" />
+        </button>
+      )}
       <nav
         ref={navRef}
         aria-label={t(($) => $.detail.thread_nav_label)}
@@ -596,6 +613,17 @@ export function ThreadMinimap({
           );
         })}
       </nav>
+      {onJumpToLatest && (
+        <button
+          type="button"
+          onClick={onJumpToLatest}
+          title={t(($) => $.detail.jump_to_latest_title)}
+          aria-label={t(($) => $.detail.jump_to_latest_title)}
+          className="pointer-events-auto mt-1 flex h-5 w-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <ArrowDown className="h-3 w-3" aria-hidden="true" />
+        </button>
+      )}
 
       {preview && (
         <div

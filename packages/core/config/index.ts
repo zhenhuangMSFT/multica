@@ -116,6 +116,8 @@ export function featureFlagEnabled(
   return flags?.[key] ?? defaultValue;
 }
 
+export const ISSUE_LENGTHY_NAVIGATION_FLAG = "issue_lengthy_navigation";
+
 export function useFeatureEnabled(key: string, defaultValue = false): boolean {
   return useConfigStore((state) =>
     featureFlagEnabled(state.featureFlags, key, defaultValue),

@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useCallback, useMemo } from "react";
+import { useEffect, useRef, useCallback, useMemo, useState } from "react";
 import {
   useQuery,
   useQueryClient,
   useMutationState,
 } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
+import { api } from "@multica/core/api";
 import type {
   Comment,
   TimelineEntry,
@@ -114,12 +115,97 @@ function applyCommentSnapshot(
   }
 }
 
-export function useIssueTimeline(issueId: string, userId?: string) {
+export const DEFAULT_RECENT_TIMELINE_LIMIT = 50;
+
+export interface UseIssueTimelineOptions {
+  /**
+   * When true, initial load fetches only the newest thread-complete window via
+   * `?recent=N` and exposes `hasOlder` + `loadAllHistory` to expand on demand.
+   * Controlled by the `issue_lengthy_navigation` kill-switch.
+   */
+  recentWindowEnabled?: boolean;
+  recentLimit?: number;
+}
+
+export function useIssueTimeline(
+  issueId: string,
+  userId?: string,
+  options?: UseIssueTimelineOptions,
+) {
   const { t } = useT("issues");
   const qc = useQueryClient();
 
-  const query = useQuery(issueTimelineOptions(issueId));
+  const recentWindowEnabled = options?.recentWindowEnabled ?? false;
+  const recentLimit = options?.recentLimit ?? DEFAULT_RECENT_TIMELINE_LIMIT;
+
+  const [expandedAllByIssue, setExpandedAllByIssue] = useState<
+    Record<string, boolean>
+  >({});
+  const [hasOlderByIssue, setHasOlderByIssue] = useState<
+    Record<string, boolean>
+  >({});
+  const [loadingOlder, setLoadingOlder] = useState(false);
+
+  const expandedAll = Boolean(expandedAllByIssue[issueId]);
+  const expandedAllRef = useRef(expandedAll);
+  expandedAllRef.current = expandedAll;
+
+  const useWindow = recentWindowEnabled && !expandedAll;
+
+  const query = useQuery({
+    ...issueTimelineOptions(issueId),
+    queryFn: async ({ signal }) => {
+      if (
+        !recentWindowEnabled ||
+        expandedAllRef.current ||
+        typeof api.listTimelineWindow !== "function"
+      ) {
+        const entries = await api.listTimeline(issueId);
+        setHasOlderByIssue((prev) =>
+          prev[issueId] ? { ...prev, [issueId]: false } : prev,
+        );
+        return entries;
+      }
+      const { entries, hasOlder } = await api.listTimelineWindow(issueId, {
+        recent: recentLimit,
+        signal,
+      });
+      setHasOlderByIssue((prev) =>
+        prev[issueId] === hasOlder ? prev : { ...prev, [issueId]: hasOlder },
+      );
+      return entries;
+    },
+  });
   const { data, isLoading: loading } = query;
+
+  const hasOlder = useWindow && Boolean(hasOlderByIssue[issueId]);
+
+  const loadAllHistory = useCallback(async () => {
+    if (loadingOlder) return;
+    setExpandedAllByIssue((prev) =>
+      prev[issueId] ? prev : { ...prev, [issueId]: true },
+    );
+    expandedAllRef.current = true;
+    setLoadingOlder(true);
+    try {
+      const fullEntries = await api.listTimeline(issueId);
+      qc.setQueryData<TLCache>(issueKeys.timeline(issueId), fullEntries);
+      setHasOlderByIssue((prev) =>
+        prev[issueId] ? { ...prev, [issueId]: false } : prev,
+      );
+    } catch (err) {
+      // Allow retrying on transient failure.
+      setExpandedAllByIssue((prev) => ({ ...prev, [issueId]: false }));
+      expandedAllRef.current = false;
+      toast.error(
+        err instanceof Error && err.message
+          ? err.message
+          : t(($) => $.detail.load_older_failed),
+      );
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [issueId, loadingOlder, qc, t]);
 
   const timeline = useMemo<TimelineEntry[]>(() => data ?? [], [data]);
 
@@ -525,6 +611,9 @@ export function useIssueTimeline(issueId: string, userId?: string) {
   return {
     timeline: optimisticTimeline,
     loading,
+    hasOlder,
+    loadingOlder,
+    loadAllHistory,
     submitComment,
     submitReply,
     editComment,

@@ -108,6 +108,8 @@ import { useCommentAnnotations } from "./use-comment-annotations";
 import { CurrentIssueRenderContextProvider } from "../current-issue-render-context";
 import { ResolvedThreadBar } from "./resolved-thread-bar";
 import { ThreadMinimap, type ThreadMinimapThread } from "./thread-minimap";
+import { IssueScrollJumpControls } from "./issue-scroll-jump-controls";
+import { ISSUE_LENGTHY_NAVIGATION_FLAG, useFeatureEnabled } from "@multica/core/config";
 import { collectThreadParticipants, collectThreadReplies, deriveThreadResolution } from "./thread-utils";
 import { IssueAgentHeaderChip } from "./issue-agent-header-chip";
 import { IssueWakeupHeaderChip } from "./issue-wakeup-header-chip";
@@ -127,7 +129,7 @@ import {
 import { collectDeliverableFiles } from "@multica/core/attachments/deliverables";
 import { AttachmentVersionsProvider } from "./deliverables/attachment-versions";
 import { OptionSelectionScope } from "../../rich-content/reply-options";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "@multica/core/auth";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { useActorName } from "@multica/core/workspace/hooks";
@@ -137,7 +139,7 @@ import {
 } from "@multica/core/issue-workflows";
 import { useRecentContextStore } from "@multica/core/chat";
 import { useModalStore } from "@multica/core/modals";
-import { issueListOptions, issueDetailOptions, childIssuesOptions, childIssueProgressOptions, issueAttachmentsOptions } from "@multica/core/issues/queries";
+import { issueKeys, issueDetailOptions, childIssuesOptions, childIssueProgressOptions, issueAttachmentsOptions } from "@multica/core/issues/queries";
 import { projectDetailOptions } from "@multica/core/projects/queries";
 import { ProjectIcon } from "../../projects/components/project-icon";
 import { issueLabelsOptions } from "@multica/core/labels";
@@ -1309,7 +1311,8 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
     members.find((m) => m.user_id === user?.id)?.role ?? null;
   const canModerateComments =
     currentUserRole === "owner" || currentUserRole === "admin";
-  const { data: allIssues = [] } = useQuery(issueListOptions(wsId));
+  const queryClient = useQueryClient();
+  const lengthyNavigationEnabled = useFeatureEnabled(ISSUE_LENGTHY_NAVIGATION_FLAG, true);
   const { getActorName } = useActorName();
   const resolveStatusLabel = useStatusLabel(wsId);
   // Activity and issue visuals share the catalog's custom geometry and color;
@@ -1511,7 +1514,7 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
   // Issue data from TQ — uses detail query, seeded from list cache if available.
   // Only seed when description is present; the list API omits it, so a partial
   // list row must not masquerade as a hydrated issue detail.
-  const { data: issue = null, isLoading: issueLoading, refetch: refetchIssue } = useQuery({
+  const { data: issue = null, isLoading: issueLoading, dataUpdatedAt: issueDataUpdatedAt, refetch: refetchIssue } = useQuery({
     ...issueDetailOptions(wsId, id),
     // List rows and issue-created realtime payloads intentionally omit the
     // detail-only source-context snapshot. They can still seed this query via
@@ -1520,7 +1523,9 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
     // hides source context until a full page refresh.
     refetchOnMount: "always",
     initialData: () => {
-      const cached = allIssues.find((i) => i.id === id);
+      const cached = queryClient
+        .getQueryData<Issue[]>(issueKeys.list(wsId))
+        ?.find((i) => i.id === id);
       return cached?.description != null ? cached : undefined;
     },
   });
@@ -1592,9 +1597,12 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
   // Custom hooks — encapsulate timeline, reactions, subscribers
   const {
     timeline, loading: timelineLoading,
+    hasOlder: timelineHasOlder, loadingOlder: timelineLoadingOlder, loadAllHistory: loadOlderTimeline,
     submitComment, submitReply,
     editComment, deleteComment, toggleResolveComment, toggleReaction: handleToggleReaction,
-  } = useIssueTimeline(id, user?.id);
+  } = useIssueTimeline(id, user?.id, {
+    recentWindowEnabled: lengthyNavigationEnabled,
+  });
 
   const { data: commentTasks } = useQuery(issueTasksOptions(id));
   const enteringRunIds = useNewRunIds(id, commentTasks);
@@ -2008,10 +2016,62 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
     [replyToRoot, jumpToReply, jumpToThread],
   );
 
+  const jumpToTop = useCallback(() => {
+    scrollContainerEl?.scrollTo({ top: 0, behavior: "smooth" });
+  }, [scrollContainerEl]);
+
+  const jumpToLatest = useCallback(() => {
+    if (!isFlatTimeline && items.length > 0) {
+      virtuosoRef.current?.scrollToIndex({
+        index: items.length - 1,
+        align: "end",
+        behavior: "smooth",
+      });
+    }
+    if (scrollContainerEl) {
+      scrollContainerEl.scrollTo({
+        top: scrollContainerEl.scrollHeight,
+        behavior: "smooth",
+      });
+    }
+  }, [isFlatTimeline, items.length, scrollContainerEl]);
+
+  // Auto-load older timeline history when in-page find opens or when a
+  // deep-linked comment sits outside the initial recent window.
+  useEffect(() => {
+    if (!timelineHasOlder || timelineLoadingOlder) return;
+    if (find.open) {
+      void loadOlderTimeline();
+      return;
+    }
+    if (
+      highlightCommentId &&
+      !timelineLoading &&
+      !timeline.some((entry) => entry.id === highlightCommentId)
+    ) {
+      void loadOlderTimeline();
+    }
+  }, [
+    find.open,
+    highlightCommentId,
+    timeline,
+    timelineLoading,
+    timelineHasOlder,
+    timelineLoadingOlder,
+    loadOlderTimeline,
+  ]);
+
+  const latestTimelineEntryId =
+    timeline.length > 0 ? (timeline[timeline.length - 1]?.id ?? null) : null;
+
   const {
     reactions: issueReactions,
     toggleReaction: handleToggleIssueReaction,
-  } = useIssueReactions(id, user?.id);
+  } = useIssueReactions(id, user?.id, {
+    initialReactions: issue?.reactions,
+    initialDataUpdatedAt: issueDataUpdatedAt,
+    enabled: Boolean(issue),
+  });
 
   const {
     subscribers, isSubscribed, subscriptionReason, subscriptionKnown,
@@ -2031,7 +2091,10 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
   const { data: parentIssue = null } = useQuery({
     ...issueDetailOptions(wsId, parentIssueId ?? ""),
     enabled: !!parentIssueId,
-    initialData: () => allIssues.find((i) => i.id === parentIssueId),
+    initialData: () =>
+      queryClient
+        .getQueryData<Issue[]>(issueKeys.list(wsId))
+        ?.find((i) => i.id === parentIssueId),
   });
 
   // Project segment in the breadcrumb. The issue's project_id is the source of
@@ -3760,6 +3823,26 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
 
             <LocalDirectoryHint projectId={issue?.project_id} />
 
+            {timelineHasOlder && (
+              <div
+                role="region"
+                aria-label={t(($) => $.detail.showing_recent_updates)}
+                className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+              >
+                <span>{t(($) => $.detail.showing_recent_updates)}</span>
+                <button
+                  type="button"
+                  disabled={timelineLoadingOlder}
+                  onClick={() => void loadOlderTimeline()}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-60"
+                >
+                  {timelineLoadingOlder
+                    ? t(($) => $.detail.loading_older_updates)
+                    : t(($) => $.detail.load_older_updates)}
+                </button>
+              </div>
+            )}
+
             {/* The "agent is working" live signal now lives in the header
                 (IssueAgentHeaderChip) so it stays in one fixed place and
                 doesn't compete with sticky banners in this content column.
@@ -3883,11 +3966,27 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
             the resize handle's 4px drag strip at the panel edge. Hover
             previews a comment, click jumps to it. Hidden on mobile: no
             hover, and the gutter is too tight. */}
+        {lengthyNavigationEnabled && (
+          <IssueScrollJumpControls
+            issueId={id}
+            scrollContainerEl={scrollContainerEl}
+            latestEntryId={latestTimelineEntryId}
+            entryCount={timeline.length}
+            onJumpToTop={jumpToTop}
+            onJumpToLatest={jumpToLatest}
+            stickyComposer={stickyComposer}
+            isMobile={isMobile}
+            isPeek={isPeek}
+          />
+        )}
+
         {!isMobile && !isPeek && (
           <ThreadMinimap
             threads={minimapThreads}
             scrollContainerEl={scrollContainerEl}
             onJump={jumpToMinimapTarget}
+            onJumpToTop={lengthyNavigationEnabled ? jumpToTop : undefined}
+            onJumpToLatest={lengthyNavigationEnabled ? jumpToLatest : undefined}
             className="absolute bottom-0 right-3 top-12"
           />
         )}

@@ -41,6 +41,12 @@ const (
 	// makes those endpoints answer 404, so clients stop syncing and search
 	// through the server again without a client release.
 	LocalSearchIndex = "local_search_index"
+	// IssueLengthyNavigation gates the thread-aware recent timeline window,
+	// quick-jump navigation controls, and related lengthy-issue load tweaks.
+	// On by default. Turning it off (FF_ISSUE_LENGTHY_NAVIGATION=off) makes the
+	// server ignore ?recent= windowing and instructs clients via /api/config to
+	// revert to the standard full-timeline rendering without a client release.
+	IssueLengthyNavigation = "issue_lengthy_navigation"
 	// agentBuilderCompat is no longer a release flag. Keep publishing the key
 	// as enabled so installed desktop clients that still gate the AI creation
 	// entry on this config decision receive the permanently enabled behavior.
@@ -85,11 +91,16 @@ func LocalSearchIndexEnabled(ctx context.Context, flags *featureflag.Service) bo
 	return flags.IsEnabled(ctx, LocalSearchIndex, true)
 }
 
+func IssueLengthyNavigationEnabled(ctx context.Context, flags *featureflag.Service) bool {
+	return flags.IsEnabled(ctx, IssueLengthyNavigation, true)
+}
+
 func EvaluateFrontendPublicFlags(ctx context.Context, flags *featureflag.Service) map[string]bool {
-	out := make(map[string]bool, len(frontendPublicFlags)+3)
+	out := make(map[string]bool, len(frontendPublicFlags)+4)
 	for _, key := range frontendPublicFlags {
 		out[key] = flags.IsEnabled(ctx, key, false)
 	}
+	out[IssueLengthyNavigation] = IssueLengthyNavigationEnabled(ctx, flags)
 	out[agentBuilderCompat] = true
 	out[agentSkillTogglesCompat] = true
 	out[resourceLabelsCompat] = true
