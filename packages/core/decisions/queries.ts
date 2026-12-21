@@ -2,7 +2,7 @@ import { infiniteQueryOptions, useMutation, useQueryClient } from "@tanstack/rea
 import { api } from "../api";
 import { useWorkspaceId } from "../hooks";
 import { issueKeys } from "../issues/queries";
-import type { AnswerDecision, DecisionState, RequestDecision } from "./schema";
+import type { AnswerDecision, DecisionState, DismissDecision, RequestDecision, WithdrawDecision } from "./schema";
 
 export const decisionKeys = {
   all: (wsId: string) => ["decisions", wsId] as const,
@@ -39,6 +39,30 @@ export function useAnswerDecision() {
   const wsId = useWorkspaceId();
   return useMutation({
     mutationFn: (data: AnswerDecision) => api.answerDecision(data),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: decisionKeys.all(wsId) });
+      void qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
+    },
+  });
+}
+
+export function useDismissDecision() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceId();
+  return useMutation({
+    mutationFn: (data: DismissDecision) => api.dismissDecision(data),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: decisionKeys.all(wsId) });
+      void qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
+    },
+  });
+}
+
+export function useWithdrawDecision() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceId();
+  return useMutation({
+    mutationFn: (data: WithdrawDecision) => api.withdrawDecision(data),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: decisionKeys.all(wsId) });
       void qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });

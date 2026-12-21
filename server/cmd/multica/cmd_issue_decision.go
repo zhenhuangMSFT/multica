@@ -12,13 +12,19 @@ import (
 )
 
 var issueDecisionCmd = &cobra.Command{
-	Use: "decision", Short: "Request a member's decision on an issue",
+	Use: "decision", Short: "Request or withdraw a decision on an issue",
 }
 
 var issueDecisionRequestCmd = &cobra.Command{
 	Use: "request <issue-id>", Short: "Request go/no-go, input or a choice from a workspace member",
-	Long: "Registers a decision on an existing issue. One request may be pending at a time; answered requests remain in history and the same issue can receive follow-ups. Agents must specify --owner with the member's user ID. Answers create an issue receipt and notify the requesting agent through normal dispatch, without changing issue status, merging or deploying.",
+	Long: "Registers a decision on an existing issue. One request may be pending at a time; answered, dismissed, and withdrawn requests remain in history and the same issue can receive follow-ups. Agents must specify --owner with the member's user ID. Answers create an issue receipt and notify the requesting agent through normal dispatch, without changing issue status, merging or deploying.",
 	Args: exactArgs(1), RunE: runIssueDecisionRequest,
+}
+
+var issueDecisionWithdrawCmd = &cobra.Command{
+	Use: "withdraw <issue-id>", Short: "Withdraw a pending decision without fabricating an answer or dispatching an agent",
+	Long: "Transitions an issue's pending decision to withdrawn, records an audit receipt on the issue, and does not dispatch any follow-up agent run. Use when an out-of-band thread reply already resolved the question.",
+	Args: exactArgs(1), RunE: runIssueDecisionWithdraw,
 }
 
 func init() {
@@ -31,7 +37,12 @@ func init() {
 	issueDecisionRequestCmd.Flags().String("recommendation", "", "Recommended choice (max 1200 bytes)")
 	issueDecisionRequestCmd.Flags().String("consequences", "", "Consequences and scope limits (max 1200 bytes)")
 	issueDecisionRequestCmd.Flags().String("output", "json", "Output format: json or table")
+	issueDecisionWithdrawCmd.Flags().String("reason", "", "Reason for withdrawing the pending decision (required, max 2000 bytes)")
+	issueDecisionWithdrawCmd.Flags().String("source-comment", "", "Optional comment ID that resolved the question out-of-band")
+	issueDecisionWithdrawCmd.Flags().String("decision-id", "", "Optional specific pending decision ID to withdraw")
+	issueDecisionWithdrawCmd.Flags().String("output", "json", "Output format: json or table")
 	issueDecisionCmd.AddCommand(issueDecisionRequestCmd)
+	issueDecisionCmd.AddCommand(issueDecisionWithdrawCmd)
 	issueCmd.AddCommand(issueDecisionCmd)
 }
 
@@ -108,5 +119,53 @@ func runIssueDecisionRequest(cmd *cobra.Command, args []string) error {
 		return cli.PrintJSON(os.Stdout, result)
 	}
 	fmt.Fprintf(os.Stdout, "Decision requested on %s for %s.\n", ref.ID, result.OwnerID)
+	return nil
+}
+
+func runIssueDecisionWithdraw(cmd *cobra.Command, args []string) error {
+	reason, _ := cmd.Flags().GetString("reason")
+	sourceComment, _ := cmd.Flags().GetString("source-comment")
+	decisionID, _ := cmd.Flags().GetString("decision-id")
+	reason = strings.TrimSpace(reason)
+	if reason == "" || len(reason) > 2000 {
+		return fmt.Errorf("reason is required and must not exceed 2000 bytes")
+	}
+	client, err := newAPIClient(cmd)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+	ref, err := resolveIssueRef(ctx, client, args[0])
+	if err != nil {
+		return fmt.Errorf("resolve issue: %w", err)
+	}
+	body := map[string]any{
+		"reason": reason,
+	}
+	if strings.TrimSpace(sourceComment) != "" {
+		body["source_comment_id"] = strings.TrimSpace(sourceComment)
+	}
+	if strings.TrimSpace(decisionID) != "" {
+		body["decision_id"] = strings.TrimSpace(decisionID)
+	}
+	var result struct {
+		ID              string `json:"id"`
+		State           string `json:"state"`
+		Note            string `json:"note"`
+		ClosedBy        string `json:"closed_by,omitempty"`
+		SourceCommentID string `json:"source_comment_id,omitempty"`
+	}
+	if err := client.PostJSON(ctx, "/api/issues/"+ref.ID+"/decision/withdraw", body, &result); err != nil {
+		return fmt.Errorf("withdraw decision: %w", err)
+	}
+	if result.ID == "" || result.State != "withdrawn" {
+		return fmt.Errorf("decision withdrawal was sent but could not be verified; refresh the issue before retrying")
+	}
+	output, _ := cmd.Flags().GetString("output")
+	if output == "json" {
+		return cli.PrintJSON(os.Stdout, result)
+	}
+	fmt.Fprintf(os.Stdout, "Decision %s withdrawn on %s.\n", result.ID, ref.ID)
 	return nil
 }

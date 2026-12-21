@@ -277,6 +277,9 @@ func (h *Handler) maybeAutoCompleteIssue(ctx context.Context, workspaceID, issue
 		cancelledWakeups, err = service.StopClosedIssueWakeups(ctx, qtx, updated)
 	}
 	if err == nil {
+		updated, _, err = service.ClosePendingDecisionForClosedIssue(ctx, qtx, updated)
+	}
+	if err == nil {
 		err = tx.Commit(ctx)
 	}
 	if err != nil {

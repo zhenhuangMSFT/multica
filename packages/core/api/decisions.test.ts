@@ -85,3 +85,25 @@ it("preserves request context and a blocked continuation outcome", async () => {
   expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body)).toMatchObject({ context: "Internal pilot", recommendation: "Go", consequences: "Staging only" });
   expect(result.trigger_outcomes?.[0]?.status).toBe("blocked");
 });
+
+it("dismisses and withdraws decisions and parses history and stale fields", async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ...decision, state: "dismissed", note: "Already handled in thread", closed_by: "member:member-1" })))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ...decision, state: "withdrawn", note: "Resolved in comment", source_comment_id: "comment-1" })))
+    .mockResolvedValueOnce(new Response(JSON.stringify({
+      items: [{ ...decision, stale: true, stale_reason: "owner_commented", stale_preview: "Go ahead with option B" }],
+      next_cursor: "",
+    })));
+  vi.stubGlobal("fetch", fetchMock);
+  const client = new ApiClient("https://example.test");
+  const dismissed = await client.dismissDecision({ issueId: "issue-1", decisionId: "decision-1", reason: "Already handled in thread" });
+  expect(dismissed.state).toBe("dismissed");
+  expect(fetchMock.mock.calls[0]?.[0]).toContain("/api/issues/issue-1/decision/dismiss");
+  const withdrawn = await client.withdrawDecision({ issueId: "issue-1", decisionId: "decision-1", reason: "Resolved in comment", sourceCommentId: "comment-1" });
+  expect(withdrawn.state).toBe("withdrawn");
+  expect(withdrawn.source_comment_id).toBe("comment-1");
+  expect(fetchMock.mock.calls[1]?.[0]).toContain("/api/issues/issue-1/decision/withdraw");
+  const pending = await client.listDecisions("pending");
+  expect(pending.items[0]?.stale).toBe(true);
+  expect(pending.items[0]?.stale_preview).toBe("Go ahead with option B");
+});
