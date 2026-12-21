@@ -178,4 +178,145 @@ describe("useIssueTimeline recent window cache isolation", () => {
     expect(result.current.hasOlder).toBe(true);
     expect(qc.getQueryData(issueKeys.timeline("issue-1"))).toBeUndefined();
   });
+
+  it("does not fabricate a 1-row full cache when a live event arrives before the initial window resolves", async () => {
+    let resolveWindow!: (value: { entries: TimelineEntry[]; hasOlder: boolean }) => void;
+    apiMocks.listTimelineWindow.mockReturnValue(
+      new Promise<{ entries: TimelineEntry[]; hasOlder: boolean }>((resolve) => {
+        resolveWindow = resolve;
+      }),
+    );
+
+    const qc = makeClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+
+    const { result } = renderHook(
+      () => useIssueTimeline("issue-1", "user-1", { recentWindowEnabled: true }),
+      { wrapper },
+    );
+
+    // Live comment arrives while initial window request is still pending.
+    act(() => {
+      wsHandlers.get("comment:created")?.({
+        comment: {
+          id: "c-live",
+          issue_id: "issue-1",
+          author_type: "member",
+          author_id: "user-1",
+          content: "arrived during load",
+          parent_id: null,
+          created_at: "2026-01-03T00:00:00Z",
+          updated_at: "2026-01-03T00:00:00Z",
+          type: "comment",
+        },
+      });
+    });
+
+    // Full key must remain undefined so the pending recent window is not bypassed.
+    expect(qc.getQueryData(issueKeys.timeline("issue-1"))).toBeUndefined();
+
+    // Now the initial window resolves with older history available.
+    const newer = makeEntry("c-2", "2026-01-02T00:00:00Z");
+    const live = makeEntry("c-live", "2026-01-03T00:00:00Z");
+    await act(async () => {
+      resolveWindow({ entries: [newer, live], hasOlder: true });
+    });
+
+    await waitFor(() => expect(result.current.hasOlder).toBe(true));
+    expect(result.current.timeline.map((e) => e.id)).toEqual(["c-2", "c-live"]);
+  });
+
+  it("preserves live comments that arrive while loadAllHistory is in flight", async () => {
+    const older = makeEntry("c-1", "2026-01-01T00:00:00Z");
+    const newer = makeEntry("c-2", "2026-01-02T00:00:00Z");
+    apiMocks.listTimelineWindow.mockResolvedValue({ entries: [newer], hasOlder: true });
+
+    let resolveFull!: (entries: TimelineEntry[]) => void;
+    apiMocks.listTimeline.mockReturnValueOnce(
+      new Promise<TimelineEntry[]>((resolve) => {
+        resolveFull = resolve;
+      }),
+    );
+
+    const qc = makeClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+
+    const { result } = renderHook(
+      () => useIssueTimeline("issue-1", "user-1", { recentWindowEnabled: true }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.hasOlder).toBe(true));
+
+    // Start expanding full history (deferred).
+    let expandPromise!: Promise<void>;
+    act(() => {
+      expandPromise = result.current.loadAllHistory();
+    });
+
+    // While listTimeline is in flight, a brand-new live comment arrives.
+    act(() => {
+      wsHandlers.get("comment:created")?.({
+        comment: {
+          id: "c-3",
+          issue_id: "issue-1",
+          author_type: "member",
+          author_id: "user-1",
+          content: "live during expand",
+          parent_id: null,
+          created_at: "2026-01-03T00:00:00Z",
+          updated_at: "2026-01-03T00:00:00Z",
+          type: "comment",
+        },
+      });
+    });
+
+    // Server returns its earlier snapshot without c-3; also prepare refetch mock.
+    const liveEntry = makeEntry("c-3", "2026-01-03T00:00:00Z");
+    apiMocks.listTimeline.mockResolvedValue([older, newer, liveEntry]);
+
+    await act(async () => {
+      resolveFull([older, newer]);
+      await expandPromise;
+    });
+
+    expect(result.current.hasOlder).toBe(false);
+    expect(result.current.timeline.map((e) => e.id)).toEqual(["c-1", "c-2", "c-3"]);
+  });
+
+  it("evicts deleted comment attachments from issueAttachments cache on comment:deleted", async () => {
+    const newer = makeEntry("c-2", "2026-01-02T00:00:00Z");
+    apiMocks.listTimelineWindow.mockResolvedValue({ entries: [newer], hasOlder: true });
+
+    const qc = makeClient();
+    qc.setQueryData(issueKeys.attachments("issue-1"), [
+      { id: "att-keep", comment_id: "c-old", filename: "keep.md" },
+      { id: "att-del", comment_id: "c-2", filename: "deleted.md" },
+    ]);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+
+    const { result } = renderHook(
+      () => useIssueTimeline("issue-1", "user-1", { recentWindowEnabled: true }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.hasOlder).toBe(true));
+
+    act(() => {
+      wsHandlers.get("comment:deleted")?.({
+        comment_id: "c-2",
+        issue_id: "issue-1",
+      });
+    });
+
+    expect(
+      (qc.getQueryData(issueKeys.attachments("issue-1")) as Array<{ id: string }>)?.map(
+        (a) => a.id,
+      ),
+    ).toEqual(["att-keep"]);
+  });
 });

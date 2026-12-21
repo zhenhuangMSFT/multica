@@ -2436,6 +2436,31 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
         standalone: false,
       },
     ];
+    // Include off-window comment attachments before the loaded recent window so
+    // older deliverable versions remain viewable in the viewer session and
+    // VersionSwitcher when the timeline is truncated.
+    if (timelineHasOlder && issueAttachments && issueAttachments.length > 0) {
+      const loadedCommentIds = new Set(
+        timeline.filter((e) => e.type === "comment").map((e) => e.id),
+      );
+      const offWindowByComment = new Map<string, Attachment[]>();
+      for (const att of issueAttachments) {
+        if (!att.comment_id || loadedCommentIds.has(att.comment_id)) continue;
+        const list = offWindowByComment.get(att.comment_id);
+        if (list) list.push(att);
+        else offWindowByComment.set(att.comment_id, [att]);
+      }
+      const offWindowGroups = Array.from(offWindowByComment.entries()).sort(
+        ([, a], [, b]) => {
+          const aTime = Math.min(...a.map((x) => Date.parse(x.created_at) || 0));
+          const bTime = Math.min(...b.map((x) => Date.parse(x.created_at) || 0));
+          return aTime - bTime;
+        },
+      );
+      for (const [commentId, atts] of offWindowGroups) {
+        blocks.push({ id: commentId, content: "", attachments: atts });
+      }
+    }
     for (const item of items) {
       if (item.kind === "activity-group" || !item.entry) continue;
       blocks.push({
@@ -2448,7 +2473,15 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
       }
     }
     return collectPreviewSequence(blocks);
-  }, [issue?.description, descEditorAttachments, items, timelineView.threadReplies]);
+  }, [
+    issue?.description,
+    descEditorAttachments,
+    timelineHasOlder,
+    issueAttachments,
+    timeline,
+    items,
+    timelineView.threadReplies,
+  ]);
 
   // The files this issue has delivered as a whole: the sidebar section, the
   // overview grid, the viewer's info panel and the comments' version badges

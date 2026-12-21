@@ -48,11 +48,12 @@ vi.mock("@multica/core/issues/mutations", () => ({
 }));
 
 vi.mock("@multica/core/issues/queries", () => ({
+  DEFAULT_RECENT_TIMELINE_LIMIT: 50,
   issueTimelineOptions: (id: string) => ({
     queryKey: ["issues", "timeline", id],
     queryFn: () => Promise.resolve([]),
   }),
-  issueTimelineRecentOptions: (id: string, recentLimit: number) => ({
+  issueTimelineRecentOptions: (id: string, recentLimit = 50) => ({
     queryKey: ["issues", "timeline", id, "recent", recentLimit],
     queryFn: () => Promise.resolve({ entries: [], hasOlder: false }),
   }),
@@ -66,6 +67,7 @@ vi.mock("@multica/core/issues/queries", () => ({
       "recent",
       recentLimit,
     ],
+    attachments: (id: string) => ["issues", "attachments", id],
   },
   patchIssueTimelineCaches: (
     qc: { setQueryData: (key: unknown, updater: unknown) => void },
@@ -106,10 +108,12 @@ vi.mock("@tanstack/react-query", async () => {
       }),
       getQueryData: vi.fn(() => queryState.data),
       removeQueries: vi.fn(),
-      setQueryData: vi.fn((_key: unknown, updater: unknown) => {
-        cacheUpdates.last = typeof updater === "function"
-          ? (updater as (old: unknown) => unknown)(queryState.data)
-          : updater;
+      setQueryData: vi.fn((key: unknown, updater: unknown) => {
+        if (Array.isArray(key) && key[1] === "timeline") {
+          cacheUpdates.last = typeof updater === "function"
+            ? (updater as (old: unknown) => unknown)(queryState.data)
+            : updater;
+        }
       }),
       cancelQueries: vi.fn(),
     }),

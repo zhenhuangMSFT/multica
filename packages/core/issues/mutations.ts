@@ -51,7 +51,7 @@ import type {
   MoveIssueRequest,
   UpdateIssueRequest,
 } from "../types";
-import type { TimelineEntry, IssueSubscriber, Reaction } from "../types";
+import type { Attachment, TimelineEntry, IssueSubscriber, Reaction } from "../types";
 import { sortTimelineEntriesAsc } from "./timeline-sort";
 import { applyCommentDeletion, removeCommentSubtree } from "./comment-deletion";
 import { configStore } from "../config";
@@ -884,8 +884,10 @@ export function useCreateComment(issueId: string) {
           }
           return sortTimelineEntriesAsc([...old, entry]);
         },
-        { createFullIfMissing: true },
       );
+      if (comment.attachments?.length) {
+        qc.invalidateQueries({ queryKey: issueKeys.attachments(issueId) });
+      }
       // A steered turn now lists this comment among its inputs.
       if (steered) qc.invalidateQueries({ queryKey: issueKeys.tasks(issueId) });
       // Posting a comment changes the trigger answer itself (the enqueued
@@ -950,6 +952,7 @@ export function useUpdateComment(issueId: string) {
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: issueKeys.timeline(issueId) });
+      qc.invalidateQueries({ queryKey: issueKeys.attachments(issueId) });
     },
   });
 }
@@ -970,12 +973,26 @@ export function useDeleteComment(issueId: string) {
     // confirms, mirror its outcome; realtime events and the settle refetch
     // reconcile the rest.
     onSuccess: (keptReplies, commentId) => {
+      const removedCommentIds = new Set<string>([commentId]);
       patchIssueTimelineCaches(qc, issueId, (old) => {
         if (!old) return old;
-        return keptReplies
-          ? applyCommentDeletion(old, commentId, new Date().toISOString())
-          : removeCommentSubtree(old, commentId);
+        if (keptReplies) {
+          return applyCommentDeletion(old, commentId, new Date().toISOString());
+        }
+        const next = removeCommentSubtree(old, commentId);
+        const keptIds = new Set(next.map((e) => e.id));
+        for (const e of old) {
+          if (e.type === "comment" && !keptIds.has(e.id)) {
+            removedCommentIds.add(e.id);
+          }
+        }
+        return next;
       });
+      // Evict deleted comment attachments from the issue-wide attachment cache
+      // so a truncated recent window cannot resurrect them in Deliverables.
+      qc.setQueryData<Attachment[]>(issueKeys.attachments(issueId), (prev) =>
+        prev?.filter((a) => !a.comment_id || !removedCommentIds.has(a.comment_id)),
+      );
       // The endpoint remains 204 for compatibility, so the local caller has
       // no body carrying issue_revision. The realtime event will narrow this
       // with its revision when connected; this is the no-WS safety net.
@@ -984,6 +1001,7 @@ export function useDeleteComment(issueId: string) {
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: issueKeys.timeline(issueId) });
+      qc.invalidateQueries({ queryKey: issueKeys.attachments(issueId) });
     },
   });
 }

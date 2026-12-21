@@ -361,12 +361,15 @@ func (h *Handler) ListTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// For ?recent=<N>, select the N most recently active distinct comment
-	// threads before hydrating reactions/attachments/member actors, and report
-	// X-Timeline-Has-Older strictly when comments or activities were omitted.
+	// threads before hydrating reactions/attachments/member actors. Because
+	// the recent query already fetches comments with the same hard-cap probe
+	// as the full timeline endpoint, report X-Timeline-Has-Older strictly when
+	// the recent window omitted threads or activities that the full endpoint
+	// can actually return.
 	recentCommentsOmitted := false
 	if isRecentWindow {
 		comments, recentCommentsOmitted = selectRecentCommentThreads(comments, recentLimit)
-		if commentsCut || recentCommentsOmitted || activitiesCut {
+		if recentCommentsOmitted || activitiesCut {
 			w.Header().Set(HeaderTimelineHasOlder, "true")
 		}
 	} else if kinds := truncatedKinds(commentsCut, activitiesCut); kinds != "" {

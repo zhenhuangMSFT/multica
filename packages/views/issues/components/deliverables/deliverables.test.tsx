@@ -161,6 +161,35 @@ describe("collectDeliverableFiles", () => {
     expect(files[0]?.versions.map((v) => v.id)).toEqual(["att-v1", "att-v2"]);
     expect(files[1]?.versions.map((v) => v.id)).toEqual(["att-older-csv"]);
   });
+
+  it("exposes Show in comments in DeliverablesOverview even when the origin comment is off-window", () => {
+    const olderOnlyCsv = attachment({
+      id: "att-older-csv",
+      comment_id: "c-older",
+      filename: "older.csv",
+      content_type: "text/csv",
+      created_at: "2026-09-19T10:05:00Z",
+    });
+    const files = collectDeliverableFiles([], [olderOnlyCsv]);
+    const onLocate = vi.fn();
+    renderWithI18n(
+      withQuery(
+        <DeliverablesOverview
+          open
+          identifier="TES-1"
+          files={files}
+          commentById={new Map()}
+          onClose={vi.fn()}
+          onLocate={onLocate}
+          returnKey={null}
+        />,
+      ),
+    );
+
+    const locateBtn = screen.getByRole("button", { name: /show in comments/i });
+    fireEvent.click(locateBtn);
+    expect(onLocate).toHaveBeenCalledWith({ kind: "comment", commentId: "c-older" });
+  });
 });
 
 describe("DeliverablesSection", () => {
