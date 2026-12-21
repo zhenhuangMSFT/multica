@@ -306,6 +306,10 @@ func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.Up
 	if err != nil {
 		return db.Issue{}, nil, fmt.Errorf("stop closed issue wakeups: %w", err)
 	}
+	issue, _, err = service.ClosePendingDecisionForClosedIssue(ctx, q, issue)
+	if err != nil {
+		return db.Issue{}, nil, fmt.Errorf("close pending decision for closed issue: %w", err)
+	}
 	return issue, cancelled, nil
 }
 

@@ -11,6 +11,66 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const closeIssueDecision = `-- name: CloseIssueDecision :one
+UPDATE issue SET metadata = metadata || $1::jsonb,
+  revision = revision + 1, updated_at = now(),
+  last_activity_at = GREATEST(COALESCE(last_activity_at, updated_at), now())
+WHERE id = $2 AND workspace_id = $3
+  AND metadata ->> 'decision.id' = $4::text
+  AND metadata ->> 'decision.state' = 'pending'
+RETURNING id, workspace_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, parent_issue_id, acceptance_criteria, context_refs, position, due_date, created_at, updated_at, number, project_id, origin_type, origin_id, first_executed_at, start_date, metadata, stage, properties, revision, last_activity_at, triage_state, duplicate_of_issue_id
+`
+
+type CloseIssueDecisionParams struct {
+	Patch       []byte      `json:"patch"`
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	DecisionID  string      `json:"decision_id"`
+}
+
+func (q *Queries) CloseIssueDecision(ctx context.Context, arg CloseIssueDecisionParams) (Issue, error) {
+	row := q.db.QueryRow(ctx, closeIssueDecision,
+		arg.Patch,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.DecisionID,
+	)
+	var i Issue
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Title,
+		&i.Description,
+		&i.Status,
+		&i.Priority,
+		&i.AssigneeType,
+		&i.AssigneeID,
+		&i.CreatorType,
+		&i.CreatorID,
+		&i.ParentIssueID,
+		&i.AcceptanceCriteria,
+		&i.ContextRefs,
+		&i.Position,
+		&i.DueDate,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Number,
+		&i.ProjectID,
+		&i.OriginType,
+		&i.OriginID,
+		&i.FirstExecutedAt,
+		&i.StartDate,
+		&i.Metadata,
+		&i.Stage,
+		&i.Properties,
+		&i.Revision,
+		&i.LastActivityAt,
+		&i.TriageState,
+		&i.DuplicateOfIssueID,
+	)
+	return i, err
+}
+
 const createIssueDecision = `-- name: CreateIssueDecision :one
 UPDATE issue AS i SET metadata = metadata || $1::jsonb,
   revision = revision + 1, updated_at = now(),
@@ -21,7 +81,7 @@ WHERE i.id = $2 AND i.workspace_id = $3
     SELECT 1 FROM issue_status s WHERE s.workspace_id = i.workspace_id
       AND s.key = i.status AND s.category IN ('done', 'closed'))
   AND (NOT metadata ? 'decision.id' OR
-    (metadata ->> 'decision.state' = 'answered' AND
+    (metadata ->> 'decision.state' IN ('answered', 'dismissed', 'withdrawn') AND
      metadata ->> 'decision.id' = $4::text))
   AND (SELECT count(*) FROM jsonb_object_keys(metadata || $1::jsonb)) <= 50
 RETURNING metadata, revision
@@ -53,8 +113,8 @@ func (q *Queries) CreateIssueDecision(ctx context.Context, arg CreateIssueDecisi
 
 const insertDecisionReceipt = `-- name: InsertDecisionReceipt :one
 INSERT INTO comment (id, issue_id, workspace_id, author_type, author_id, content, type, quick_action_id)
-VALUES ($1, $2, $3, 'member',
-  $4, $5, 'system', $6)
+VALUES ($1, $2, $3, $4::text,
+  $5, $6, 'system', $7)
 RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids
 `
 
@@ -62,6 +122,7 @@ type InsertDecisionReceiptParams struct {
 	ID          pgtype.UUID `json:"id"`
 	IssueID     pgtype.UUID `json:"issue_id"`
 	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	AuthorType  string      `json:"author_type"`
 	AuthorID    pgtype.UUID `json:"author_id"`
 	Content     string      `json:"content"`
 	DecisionID  pgtype.UUID `json:"decision_id"`
@@ -72,6 +133,7 @@ func (q *Queries) InsertDecisionReceipt(ctx context.Context, arg InsertDecisionR
 		arg.ID,
 		arg.IssueID,
 		arg.WorkspaceID,
+		arg.AuthorType,
 		arg.AuthorID,
 		arg.Content,
 		arg.DecisionID,
@@ -104,12 +166,30 @@ func (q *Queries) InsertDecisionReceipt(ctx context.Context, arg InsertDecisionR
 
 const listMyDecisions = `-- name: ListMyDecisions :many
 WITH decisions AS (
-  SELECT i.id, i.title, i.number, w.issue_prefix, i.metadata
+  SELECT i.id, i.title, i.number, i.status AS issue_status, w.issue_prefix, i.metadata,
+    COALESCE(oc.content, '')::text AS latest_owner_comment_content,
+    oc.created_at AS latest_owner_comment_at
   FROM issue i JOIN workspace w ON w.id = i.workspace_id
-  WHERE i.workspace_id = $4
-    AND i.metadata ->> 'decision.state' = $5::text
+  LEFT JOIN LATERAL (
+    SELECT c.content, c.created_at
+    FROM comment c
+    WHERE $2::text = 'pending'
+      AND c.workspace_id = i.workspace_id AND c.issue_id = i.id
+      AND c.type = 'comment' AND c.author_type = 'member'
+      AND c.deleted_at IS NULL
+      AND c.author_id::text = i.metadata ->> 'decision.owner_id'
+      AND c.created_at > CASE WHEN pg_input_is_valid(i.metadata ->> 'decision.requested_at', 'timestamptz')
+        THEN (i.metadata ->> 'decision.requested_at')::timestamptz END
+    ORDER BY c.created_at DESC
+    LIMIT 1
+  ) oc ON true
+  WHERE i.workspace_id = $5
+    AND (
+      ($2::text = 'history' AND i.metadata ->> 'decision.state' IN ('answered', 'dismissed', 'withdrawn'))
+      OR ($2::text <> 'history' AND i.metadata ->> 'decision.state' = $2::text)
+    )
     -- Queue visibility only: never manufacture a formal answer or dispatch a run.
-    AND ($5::text <> 'pending' OR (
+    AND ($2::text <> 'pending' OR (
       i.status NOT IN ('done', 'cancelled')
       AND NOT EXISTS (
         SELECT 1 FROM issue_status s WHERE s.workspace_id = i.workspace_id
@@ -117,6 +197,7 @@ WITH decisions AS (
       AND NOT EXISTS (
         SELECT 1 FROM comment c WHERE c.workspace_id = i.workspace_id AND c.issue_id = i.id
           AND c.type = 'comment' AND c.author_type = 'member'
+          AND c.deleted_at IS NULL
           AND c.author_id::text = i.metadata ->> 'decision.owner_id'
           AND c.created_at > CASE WHEN pg_input_is_valid(i.metadata ->> 'decision.requested_at', 'timestamptz')
             THEN (i.metadata ->> 'decision.requested_at')::timestamptz END
@@ -125,49 +206,61 @@ WITH decisions AS (
             WHEN 'go_nogo' THEN lower(btrim(c.content, E' \t\r\n')) IN ('go', 'no_go', 'no-go')
             ELSE false END)
     ))
-    AND ($5::text <> 'answered' OR NOT EXISTS (
+    AND ($2::text = 'pending' OR NOT EXISTS (
       SELECT 1 FROM comment c WHERE c.issue_id = i.id AND c.workspace_id = i.workspace_id
         AND c.type = 'system' AND c.content LIKE '<!--multica-decision:%'
         AND replace(c.quick_action_id::text, '-', '') = replace(i.metadata ->> 'decision.id', '-', '')))
   UNION ALL
-  SELECT i.id, i.title, i.number, w.issue_prefix,
-    substring(split_part(c.content, '-->', 1) from length('<!--multica-decision:') + 1)::jsonb AS metadata
+  SELECT i.id, i.title, i.number, i.status AS issue_status, w.issue_prefix,
+    substring(split_part(c.content, '-->', 1) from length('<!--multica-decision:') + 1)::jsonb AS metadata,
+    ''::text AS latest_owner_comment_content,
+    NULL::timestamptz AS latest_owner_comment_at
   FROM comment c JOIN issue i ON i.id = c.issue_id AND i.workspace_id = c.workspace_id
     JOIN workspace w ON w.id = i.workspace_id
-  WHERE c.workspace_id = $4 AND $5::text = 'answered'
+  WHERE c.workspace_id = $5
+    AND $2::text IN ('history', 'answered', 'dismissed', 'withdrawn')
     AND c.type = 'system' AND c.content LIKE '<!--multica-decision:%'
 )
-SELECT id, title, number, issue_prefix, metadata FROM decisions
+SELECT id, title, number, issue_status, issue_prefix, metadata,
+  latest_owner_comment_content, latest_owner_comment_at
+FROM decisions
 WHERE metadata ->> 'decision.owner_id' = $1::text
+  AND (
+    ($2::text = 'history' AND metadata ->> 'decision.state' IN ('answered', 'dismissed', 'withdrawn'))
+    OR ($2::text <> 'history' AND metadata ->> 'decision.state' = $2::text)
+  )
   AND (number, metadata ->> 'decision.id') >
-    ($2::integer, $3::text)
+    ($3::integer, $4::text)
 ORDER BY number, metadata ->> 'decision.id'
 LIMIT 51
 `
 
 type ListMyDecisionsParams struct {
 	OwnerID     string      `json:"owner_id"`
+	State       string      `json:"state"`
 	AfterNumber int32       `json:"after_number"`
 	AfterID     string      `json:"after_id"`
 	WorkspaceID pgtype.UUID `json:"workspace_id"`
-	State       string      `json:"state"`
 }
 
 type ListMyDecisionsRow struct {
-	ID          pgtype.UUID `json:"id"`
-	Title       string      `json:"title"`
-	Number      int32       `json:"number"`
-	IssuePrefix string      `json:"issue_prefix"`
-	Metadata    []byte      `json:"metadata"`
+	ID                        pgtype.UUID        `json:"id"`
+	Title                     string             `json:"title"`
+	Number                    int32              `json:"number"`
+	IssueStatus               string             `json:"issue_status"`
+	IssuePrefix               string             `json:"issue_prefix"`
+	Metadata                  []byte             `json:"metadata"`
+	LatestOwnerCommentContent string             `json:"latest_owner_comment_content"`
+	LatestOwnerCommentAt      pgtype.Timestamptz `json:"latest_owner_comment_at"`
 }
 
 func (q *Queries) ListMyDecisions(ctx context.Context, arg ListMyDecisionsParams) ([]ListMyDecisionsRow, error) {
 	rows, err := q.db.Query(ctx, listMyDecisions,
 		arg.OwnerID,
+		arg.State,
 		arg.AfterNumber,
 		arg.AfterID,
 		arg.WorkspaceID,
-		arg.State,
 	)
 	if err != nil {
 		return nil, err
@@ -180,8 +273,11 @@ func (q *Queries) ListMyDecisions(ctx context.Context, arg ListMyDecisionsParams
 			&i.ID,
 			&i.Title,
 			&i.Number,
+			&i.IssueStatus,
 			&i.IssuePrefix,
 			&i.Metadata,
+			&i.LatestOwnerCommentContent,
+			&i.LatestOwnerCommentAt,
 		); err != nil {
 			return nil, err
 		}

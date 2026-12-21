@@ -81,3 +81,54 @@ func TestRunIssueDecisionRequestValidatesBeforeSending(t *testing.T) {
 		}
 	}
 }
+
+func decisionWithdrawTestCmd() *cobra.Command {
+	cmd := &cobra.Command{}
+	cmd.Flags().String("reason", "", "")
+	cmd.Flags().String("source-comment", "", "")
+	cmd.Flags().String("decision-id", "", "")
+	cmd.Flags().String("output", "json", "")
+	return cmd
+}
+
+func TestRunIssueDecisionWithdraw(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/issues/" + testIssueUUID:
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": testIssueUUID, "identifier": "TEST-1", "title": "Ship"})
+		case "POST /api/issues/" + testIssueUUID + "/decision/withdraw":
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "decision-1", "state": "withdrawn", "note": body["reason"],
+				"source_comment_id": body["source_comment_id"],
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+	t.Setenv("MULTICA_TOKEN", "test-token")
+	cmd := decisionWithdrawTestCmd()
+	_ = cmd.Flags().Set("reason", "  Answered in issue thread  ")
+	_ = cmd.Flags().Set("source-comment", "comment-123")
+	out, err := captureStdout(t, func() error { return runIssueDecisionWithdraw(cmd, []string{testIssueUUID}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body["reason"] != "Answered in issue thread" || body["source_comment_id"] != "comment-123" || !strings.Contains(out, "withdrawn") {
+		t.Fatalf("body=%v output=%s", body, out)
+	}
+}
+
+func TestRunIssueDecisionWithdrawValidatesReason(t *testing.T) {
+	cmd := decisionWithdrawTestCmd()
+	_ = cmd.Flags().Set("reason", "   ")
+	if err := runIssueDecisionWithdraw(cmd, []string{testIssueUUID}); err == nil {
+		t.Fatal("blank reason accepted")
+	}
+}

@@ -8,7 +8,7 @@ import type { Decision } from "@multica/core/decisions/schema";
 import { DecisionsPage, IssueDecision } from "./decisions-page";
 import inbox from "../locales/en/inbox.json";
 
-vi.mock("@multica/core/api", () => ({ api: { listDecisions: vi.fn(), answerDecision: vi.fn(), requestDecision: vi.fn() } }));
+vi.mock("@multica/core/api", () => ({ api: { listDecisions: vi.fn(), answerDecision: vi.fn(), dismissDecision: vi.fn(), requestDecision: vi.fn() } }));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: vi.fn(() => "workspace-1") }));
 vi.mock("@multica/core/auth", () => ({
   useAuthStore: (selector: (state: { user: { id: string } }) => unknown) => selector({ user: { id: "member-1" } }),
@@ -23,10 +23,12 @@ vi.mock("../layout/page-header", () => ({
 vi.mock("../i18n", () => ({ useT: () => ({ t: (selector: (resources: typeof inbox) => string) => selector(inbox) }) }));
 
 const decision: Decision = {
-  id: "decision-1", issue_id: "issue-1", identifier: "TEST-1", title: "Ship",
+  id: "decision-1", issue_id: "issue-1", identifier: "TEST-1", title: "Ship", issue_status: "blocked",
   owner_id: "member-1", question: "Proceed to staging?", kind: "go_nogo",
   state: "pending", requested_at: "", requested_by: "agent:agent-1",
   answer: "", note: "", responded_at: "",
+  closed_by: "", source_comment_id: "",
+  stale: false, stale_reason: "", stale_preview: "", stale_comment_at: "",
   context: "", recommendation: "", consequences: "",
 };
 
@@ -178,19 +180,67 @@ it("does not carry a saved answer receipt into another workspace", async () => {
   expect(screen.queryByText("Decision saved with a receipt on the issue.")).not.toBeInTheDocument();
 });
 
-it("lists answered decisions and loads subsequent pages", async () => {
+it("lists history decisions including answered, dismissed, and withdrawn and loads subsequent pages", async () => {
   const list = vi.spyOn(api, "listDecisions").mockImplementation(async (state, after) => ({
-    items: after ? [{ ...decision, id: "decision-2", question: "Second?" }] : [{ ...decision, state, answer: state === "answered" ? "go" : "" }],
-    next_cursor: after || state === "answered" ? "" : "50",
+    items: state === "history"
+      ? [
+        { ...decision, id: "decision-1", state: "answered", answer: "go" },
+        { ...decision, id: "decision-3", question: "Stale item?", state: "dismissed", note: "Handled out of band" },
+        { ...decision, id: "decision-4", question: "Withdrawn item?", state: "withdrawn", note: "Superseded" },
+      ]
+      : after ? [{ ...decision, id: "decision-2", question: "Second?" }] : [decision],
+    next_cursor: after || state === "history" ? "" : "50",
   }));
   renderPage();
   fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
   await screen.findByText("Second?");
   expect(list).toHaveBeenCalledWith("pending", "50");
-  fireEvent.click(screen.getByRole("button", { name: "Answered" }));
+  fireEvent.click(screen.getByRole("button", { name: "History" }));
   await waitFor(() => expect(screen.queryByText("Second?")).not.toBeInTheDocument());
   await waitFor(() => expect(screen.getByText("Go")).toBeInTheDocument());
+  expect(screen.getByText("Dismissed")).toBeInTheDocument();
+  expect(screen.getByText("Handled out of band")).toBeInTheDocument();
+  expect(screen.getByText("Withdrawn")).toBeInTheDocument();
+  expect(screen.getByText("Superseded")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Go" })).not.toBeInTheDocument();
+});
+
+it("dismisses a pending decision in one click without dispatching an agent", async () => {
+  let dismissed = false;
+  vi.spyOn(api, "listDecisions").mockImplementation(async () => ({ items: dismissed ? [] : [decision], next_cursor: "" }));
+  const dismiss = vi.spyOn(api, "dismissDecision").mockImplementation(async () => {
+    dismissed = true;
+    return { ...decision, state: "dismissed" };
+  });
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+  await screen.findByText(inbox.decisions.dismissed_receipt);
+  expect(dismiss).toHaveBeenCalledWith({ issueId: "issue-1", decisionId: "decision-1", reason: "" });
+  await waitFor(() => expect(screen.queryByRole("button", { name: /^Go$/ })).not.toBeInTheDocument());
+});
+
+it("shows a stale indicator with owner comment preview and keeps dismiss in the form action row", async () => {
+  vi.spyOn(api, "listDecisions").mockResolvedValue({
+    items: [{
+      ...decision,
+      kind: "input",
+      stale: true,
+      stale_reason: "owner_commented",
+      stale_preview: "Looks good, please proceed with staging",
+    }],
+    next_cursor: "",
+  });
+  const dismiss = vi.spyOn(api, "dismissDecision").mockResolvedValue({ ...decision, state: "dismissed" });
+  renderPage();
+  await screen.findByText(inbox.decisions.stale_notice);
+  expect(screen.getByText("Looks good, please proceed with staging")).toBeInTheDocument();
+  const staleBanner = screen.getByRole("note");
+  expect(within(staleBanner).queryByRole("button", { name: "Dismiss" })).toBeNull();
+  const submitButton = screen.getByRole("button", { name: "Submit input" });
+  const dismissButton = within(submitButton.parentElement!).getByRole("button", { name: "Dismiss" });
+  fireEvent.click(dismissButton);
+  await screen.findByText(inbox.decisions.dismissed_receipt);
+  expect(dismiss).toHaveBeenCalledWith({ issueId: "issue-1", decisionId: "decision-1", reason: "" });
 });
 
 it("shows list errors instead of an empty success state", async () => {

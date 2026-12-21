@@ -607,12 +607,17 @@ func remapIssues(ctx context.Context, qtx *db.Queries, wsUUID pgtype.UUID, proje
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, issue := range rows {
+		for i, issue := range rows {
 			stopped, err := service.StopClosedIssueWakeups(ctx, qtx, issue)
 			if err != nil {
 				return nil, nil, err
 			}
 			cancelled = append(cancelled, stopped...)
+			closedIssue, _, err := service.ClosePendingDecisionForClosedIssue(ctx, qtx, issue)
+			if err != nil {
+				return nil, nil, err
+			}
+			rows[i] = closedIssue
 		}
 		changed = append(changed, rows...)
 	}

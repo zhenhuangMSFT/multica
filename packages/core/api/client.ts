@@ -1,5 +1,5 @@
 import type { ZodType } from "zod";
-import { DecisionSchema, DecisionPageSchema, type Decision, type DecisionPage, type DecisionState, type RequestDecision, type AnswerDecision } from "../decisions/schema";
+import { DecisionSchema, DecisionPageSchema, type Decision, type DecisionPage, type DecisionState, type RequestDecision, type AnswerDecision, type DismissDecision, type WithdrawDecision } from "../decisions/schema";
 import type { IssueWakeup, IssueWakeupInput, IssueWakeupSummaryRow, PausedWakeup, SystemWakeup, WakeupRun, WorkspaceSystemWakeup } from "../types/issue-wakeup";
 import type { WorkspaceWakeupPage, WorkspaceWakeupFilters } from "../types/issue-wakeup";
 import { WorkspaceWakeupPageSchema, IssueWakeupSchema, IssueWakeupSummaryRowSchema, PausedWakeupSchema, SystemWakeupSchema, WakeupRunSchema, WorkspaceSystemWakeupSchema } from "./schemas";
@@ -799,6 +799,26 @@ export class ApiClient {
     });
     const parsed = parseWithFallback(raw, DecisionSchema.nullable(), null, { endpoint: "POST /api/issues/{id}/decision/respond" });
     if (!parsed) throw new Error("Decision response was sent but could not be verified. Refresh before retrying.");
+    return parsed;
+  }
+
+  async dismissDecision(data: DismissDecision): Promise<Decision> {
+    const raw = await this.fetch<unknown>(`/api/issues/${encodeURIComponent(data.issueId)}/decision/dismiss`, {
+      method: "POST",
+      body: JSON.stringify({ decision_id: data.decisionId, reason: data.reason ?? "" }),
+    });
+    const parsed = parseWithFallback(raw, DecisionSchema.nullable(), null, { endpoint: "POST /api/issues/{id}/decision/dismiss" });
+    if (!parsed) throw new Error("Decision dismissal was sent but could not be verified. Refresh before retrying.");
+    return parsed;
+  }
+
+  async withdrawDecision(data: WithdrawDecision): Promise<Decision> {
+    const raw = await this.fetch<unknown>(`/api/issues/${encodeURIComponent(data.issueId)}/decision/withdraw`, {
+      method: "POST",
+      body: JSON.stringify({ decision_id: data.decisionId, reason: data.reason, source_comment_id: data.sourceCommentId }),
+    });
+    const parsed = parseWithFallback(raw, DecisionSchema.nullable(), null, { endpoint: "POST /api/issues/{id}/decision/withdraw" });
+    if (!parsed) throw new Error("Decision withdrawal was sent but could not be verified. Refresh before retrying.");
     return parsed;
   }
 

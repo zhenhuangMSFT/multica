@@ -563,3 +563,211 @@ func TestDecisionPaginationAndInputValidation(t *testing.T) {
 			map[string]string{"decision_id": decision.ID, "answer": answer})).Want(http.StatusBadRequest)
 	}
 }
+
+func TestDecisionDismissRecordsHistoryWithoutAgentDispatch(t *testing.T) {
+	agentID := createHandlerTestAgent(t, "Dismiss Requester", nil)
+	issueID := dbfx.Issue(t, "Stale decision to dismiss")
+	agentReq := decisionRequest(http.MethodPost, issueID, "", map[string]string{
+		"owner_id": testUserID, "question": "Still needed?", "kind": "go_nogo",
+	})
+	agentReq.Header.Set("X-Actor-Source", "task_token")
+	agentReq.Header.Set("X-Agent-ID", agentID)
+	var created DecisionResponse
+	testutil.Call(t, testHandler.CreateIssueDecision, agentReq).Want(http.StatusCreated).JSON(&created)
+
+	// Agents and non-owners cannot dismiss.
+	agentDismiss := decisionRequest(http.MethodPost, issueID, "/dismiss", map[string]string{"decision_id": created.ID})
+	agentDismiss.Header.Set("X-Actor-Source", "task_token")
+	agentDismiss.Header.Set("X-Agent-ID", agentID)
+	testutil.Call(t, testHandler.DismissIssueDecision, agentDismiss).Want(http.StatusForbidden)
+	other := dbfx.User(t, "Other Member", "other-"+uuid.NewString()+"@multica.ai")
+	dbfx.Member(t, testWorkspaceID, other, "member")
+	otherDismiss := decisionRequest(http.MethodPost, issueID, "/dismiss", map[string]string{"decision_id": created.ID})
+	otherDismiss.Header.Set("X-User-ID", other)
+	testutil.Call(t, testHandler.DismissIssueDecision, otherDismiss).Want(http.StatusForbidden)
+
+	// Owner dismisses cleanly without waking the requesting agent.
+	var dismissed DecisionResponse
+	testutil.Call(t, testHandler.DismissIssueDecision, decisionRequest(http.MethodPost, issueID, "/dismiss", map[string]string{
+		"decision_id": created.ID, "reason": "Already resolved in thread",
+	})).Want(http.StatusOK).JSON(&dismissed)
+	if dismissed.State != "dismissed" || dismissed.Answer != "" || dismissed.Note != "Already resolved in thread" {
+		t.Fatalf("unexpected dismissed response: %+v", dismissed)
+	}
+	if len(dismissed.TriggerOutcomes) != 0 {
+		t.Fatalf("dismiss must not dispatch agent runs: %+v", dismissed.TriggerOutcomes)
+	}
+	var taskCount int
+	if err := testPool.QueryRow(t.Context(), `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, issueID).Scan(&taskCount); err != nil {
+		t.Fatal(err)
+	}
+	if taskCount != 0 {
+		t.Fatalf("expected 0 enqueued tasks after dismiss, got %d", taskCount)
+	}
+	var receipt string
+	if err := testPool.QueryRow(t.Context(), `SELECT content FROM comment WHERE id = $1`, created.ID).Scan(&receipt); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(receipt, "mention://agent/") || !strings.Contains(receipt, "Decision dismissed") {
+		t.Fatalf("unexpected dismiss receipt: %s", receipt)
+	}
+
+	// Absent from pending, present in history and dismissed.
+	var pending, history struct{ Items []DecisionResponse }
+	testutil.Call(t, inboxWorkspaceHandler(testHandler.ListMyDecisions),
+		inboxRequest(http.MethodGet, "/api/decisions?state=pending", testWorkspaceID)).Want(http.StatusOK).JSON(&pending)
+	for _, item := range pending.Items {
+		if item.ID == created.ID {
+			t.Fatal("dismissed decision still listed in pending")
+		}
+	}
+	testutil.Call(t, inboxWorkspaceHandler(testHandler.ListMyDecisions),
+		inboxRequest(http.MethodGet, "/api/decisions?state=history", testWorkspaceID)).Want(http.StatusOK).JSON(&history)
+	found := false
+	for _, item := range history.Items {
+		if item.ID == created.ID && item.State == "dismissed" && item.Note == "Already resolved in thread" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("dismissed decision missing from history")
+	}
+	// Follow-up decision can be requested after dismissal.
+	next := requestTestDecision(t, issueID, "input")
+	if next.ID == created.ID || next.State != "pending" {
+		t.Fatalf("unexpected follow-up after dismiss: %+v", next)
+	}
+}
+
+func TestDecisionWithdrawByAgentAndSourceCommentValidation(t *testing.T) {
+	agentID := createHandlerTestAgent(t, "Withdraw Agent", nil)
+	issueID := dbfx.Issue(t, "Out-of-band resolved decision")
+	otherIssueID := dbfx.Issue(t, "Other issue")
+	otherCommentID := dbfx.Comment(t, otherIssueID, "Unrelated reply")
+	sourceCommentID := dbfx.Comment(t, issueID, "Go ahead with option B in the thread")
+
+	req := decisionRequest(http.MethodPost, issueID, "", map[string]string{
+		"owner_id": testUserID, "question": "Proceed?", "kind": "go_nogo",
+	})
+	req.Header.Set("X-Actor-Source", "task_token")
+	req.Header.Set("X-Agent-ID", agentID)
+	var created DecisionResponse
+	testutil.Call(t, testHandler.CreateIssueDecision, req).Want(http.StatusCreated).JSON(&created)
+
+	// Missing reason or cross-issue source_comment_id rejected.
+	bad := decisionRequest(http.MethodPost, issueID, "/withdraw", map[string]string{"reason": "  "})
+	bad.Header.Set("X-Actor-Source", "task_token")
+	bad.Header.Set("X-Agent-ID", agentID)
+	testutil.Call(t, testHandler.WithdrawIssueDecision, bad).Want(http.StatusBadRequest)
+	crossIssue := decisionRequest(http.MethodPost, issueID, "/withdraw", map[string]string{
+		"reason": "Resolved", "source_comment_id": otherCommentID,
+	})
+	crossIssue.Header.Set("X-Actor-Source", "task_token")
+	crossIssue.Header.Set("X-Agent-ID", agentID)
+	testutil.Call(t, testHandler.WithdrawIssueDecision, crossIssue).Want(http.StatusBadRequest)
+
+	// Valid agent withdrawal transitions to withdrawn without dispatching.
+	withdrawReq := decisionRequest(http.MethodPost, issueID, "/withdraw", map[string]string{
+		"decision_id": created.ID, "reason": "Owner replied out-of-band", "source_comment_id": sourceCommentID,
+	})
+	withdrawReq.Header.Set("X-Actor-Source", "task_token")
+	withdrawReq.Header.Set("X-Agent-ID", agentID)
+	var withdrawn DecisionResponse
+	testutil.Call(t, testHandler.WithdrawIssueDecision, withdrawReq).Want(http.StatusOK).JSON(&withdrawn)
+	if withdrawn.State != "withdrawn" || withdrawn.Answer != "" || withdrawn.SourceCommentID != sourceCommentID || withdrawn.ClosedBy != "agent:"+agentID {
+		t.Fatalf("unexpected withdrawn response: %+v", withdrawn)
+	}
+	var taskCount int
+	if err := testPool.QueryRow(t.Context(), `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, issueID).Scan(&taskCount); err != nil {
+		t.Fatal(err)
+	}
+	if taskCount != 0 {
+		t.Fatalf("expected 0 enqueued tasks after withdraw, got %d", taskCount)
+	}
+	var history struct{ Items []DecisionResponse }
+	testutil.Call(t, inboxWorkspaceHandler(testHandler.ListMyDecisions),
+		inboxRequest(http.MethodGet, "/api/decisions?state=withdrawn", testWorkspaceID)).Want(http.StatusOK).JSON(&history)
+	found := false
+	for _, item := range history.Items {
+		if item.ID == created.ID && item.State == "withdrawn" && item.SourceCommentID == sourceCommentID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("withdrawn decision missing from withdrawn history")
+	}
+}
+
+func TestDecisionStaleIndicatorWithoutAutoAnsweringGoNoGo(t *testing.T) {
+	issueID := dbfx.Issue(t, "Blocked decision", testutil.Cols{"status": "blocked"})
+	decision := requestTestDecision(t, issueID, "go_nogo")
+
+	// Owner posts a nuanced discussion comment (not an exact go/no-go answer): stays pending, marked stale with preview.
+	dbfx.Comment(t, issueID, "Let's discuss staging scope first before deciding.")
+	var page struct{ Items []DecisionResponse }
+	testutil.Call(t, inboxWorkspaceHandler(testHandler.ListMyDecisions),
+		inboxRequest(http.MethodGet, "/api/decisions?state=pending", testWorkspaceID)).Want(http.StatusOK).JSON(&page)
+	var found *DecisionResponse
+	for i := range page.Items {
+		if page.Items[i].ID == decision.ID {
+			found = &page.Items[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatal("go_nogo decision should stay pending on non-explicit comment")
+	}
+	if !found.Stale || found.StaleReason != "owner_commented" || !strings.Contains(found.StalePreview, "staging scope") {
+		t.Fatalf("expected stale owner_commented with preview, got %+v", found)
+	}
+
+	// Moving issue out of blocked also marks issue_progressed.
+	dbfx.Exec(t, `UPDATE issue SET status = 'in_progress' WHERE id = $1`, issueID)
+	testutil.Call(t, inboxWorkspaceHandler(testHandler.ListMyDecisions),
+		inboxRequest(http.MethodGet, "/api/decisions?state=pending", testWorkspaceID)).Want(http.StatusOK).JSON(&page)
+	found = nil
+	for i := range page.Items {
+		if page.Items[i].ID == decision.ID {
+			found = &page.Items[i]
+			break
+		}
+	}
+	if found == nil || !found.Stale || found.StaleReason != "owner_commented_and_issue_progressed" {
+		t.Fatalf("expected owner_commented_and_issue_progressed, got %+v", found)
+	}
+}
+
+func TestDecisionAutoClosesWhenIssueMovesToTerminalStatus(t *testing.T) {
+	createTestCustomStatus(t, "archived_done", "closed")
+	for _, targetStatus := range []string{"done", "cancelled", "archived_done"} {
+		t.Run(targetStatus, func(t *testing.T) {
+			issueID := dbfx.Issue(t, "Auto close "+targetStatus, testutil.Cols{"status": "blocked"})
+			decision := requestTestDecision(t, issueID, "go_nogo")
+			updateReq := testutil.WithURLParams(newRequest(http.MethodPut, "/api/issues/"+issueID, map[string]string{"status": targetStatus}), "id", issueID)
+			testutil.Call(t, testHandler.UpdateIssue, updateReq).Want(http.StatusOK)
+
+			var pending, history struct{ Items []DecisionResponse }
+			testutil.Call(t, inboxWorkspaceHandler(testHandler.ListMyDecisions),
+				inboxRequest(http.MethodGet, "/api/decisions?state=pending", testWorkspaceID)).Want(http.StatusOK).JSON(&pending)
+			for _, item := range pending.Items {
+				if item.ID == decision.ID {
+					t.Fatal("auto-closed decision still pending")
+				}
+			}
+			testutil.Call(t, inboxWorkspaceHandler(testHandler.ListMyDecisions),
+				inboxRequest(http.MethodGet, "/api/decisions?state=history", testWorkspaceID)).Want(http.StatusOK).JSON(&history)
+			found := false
+			for _, item := range history.Items {
+				if item.ID == decision.ID && item.State == "withdrawn" && item.Answer == "" {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("auto-closed decision missing from history for status %s", targetStatus)
+			}
+		})
+	}
+}
