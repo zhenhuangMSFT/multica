@@ -101,13 +101,32 @@ namespace Multica {
     [Multica.HarnessJunction]::Replace($Current, $Staged)
 }
 
+function Complete-RollbackLink([string]$Current, [string]$Previous, [string]$Pending) {
+    if ((Get-Item -LiteralPath $Current).Target -eq (Get-Item -LiteralPath $Pending).Target) {
+        [IO.Directory]::Delete($Pending)
+    } elseif (Test-Path -LiteralPath $Previous) {
+        Set-LiveJunction $Previous $Pending
+        [IO.Directory]::Delete($Pending)
+    } else {
+        [IO.Directory]::Move($Pending, $Previous)
+    }
+}
+
 function Update-Harness {
     $package = if ($Provider -eq 'codex') { '@openai/codex' } else { '@github/copilot' }
     $current = Join-Path $homeDir 'current'
     $previous = Join-Path $homeDir 'previous'
-    foreach ($link in $current, $previous) {
+    $pending = Join-Path $homeDir 'pending-rollback'
+    foreach ($link in $current, $previous, $pending) {
         if ((Test-Path -LiteralPath $link) -and (Get-Item -LiteralPath $link).LinkType -ne 'Junction') {
             throw "Not a managed junction: $link"
+        }
+    }
+    if (Test-Path -LiteralPath $pending) {
+        if (Test-Path -LiteralPath $current) {
+            Complete-RollbackLink $current $previous $pending
+        } else {
+            [IO.Directory]::Move($pending, $current)
         }
     }
     if (!(Test-Path -LiteralPath $current) -and (Test-Path -LiteralPath $previous)) {
@@ -133,9 +152,9 @@ function Update-Harness {
     New-Item -ItemType Junction -Path $next -Target $candidate | Out-Null
     if (Test-Path -LiteralPath $current) {
         try {
-            if (Test-Path -LiteralPath $previous) { [IO.Directory]::Delete($previous) }
-            New-Item -ItemType Junction -Path $previous -Target (Get-Item -LiteralPath $current).Target | Out-Null
+            New-Item -ItemType Junction -Path $pending -Target (Get-Item -LiteralPath $current).Target | Out-Null
             Set-LiveJunction $current $next
+            Complete-RollbackLink $current $previous $pending
         } finally { [IO.Directory]::Delete($next) }
     } else {
         [IO.Directory]::Move($next, $current)

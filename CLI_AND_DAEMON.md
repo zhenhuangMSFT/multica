@@ -61,7 +61,10 @@ Copilot plugin updates).
 
 Upgrades replace the live NTFS junction's reparse data in place. They never
 move `current` out of the launch path. If PowerShell cannot compile the native
-helper or NTFS rejects the change, the old target stays available.
+helper or NTFS rejects the change, the old target stays available. The updater
+stages the old target as `pending-rollback` and updates `previous` only after
+`current` switches. If interrupted, the next check reconciles the staged link
+before querying npm, preserving `previous` if the switch did not happen.
 
 Task names include the daemon user's Windows SID. Check status as that user
 (substitute `copilot` for `codex` as needed):

@@ -35,9 +35,9 @@ function Get-HarnessVersion([string]$Directory) {
     Read-HarnessVersion ([IO.File]::ReadAllText("$Directory\version.txt"))
 }
 
-function Test-InterruptedActivation {
+function Test-InterruptedActivation([version]$LiveVersion) {
     function Set-LiveJunction {
-        Assert-Equal (Get-HarnessVersion "$homeDir\previous") ([version]'1.10.0')
+        Assert-Equal (Get-HarnessVersion "$homeDir\pending-rollback") $LiveVersion
         Assert-Equal (& "$homeDir\current\$Provider.exe" /d /c echo available) 'available'
         throw 'Interrupted before publication'
     }
@@ -45,7 +45,7 @@ function Test-InterruptedActivation {
     try {
         Assert-Fails { Update-Harness } 'Interrupted before publication'
         Assert-Equal (& "$homeDir\current\$Provider.exe" /d /c echo available) 'available'
-        Assert-Equal (Get-HarnessVersion "$homeDir\current") ([version]'1.10.0')
+        Assert-Equal (Get-HarnessVersion "$homeDir\current") $LiveVersion
     } finally { $lock.Dispose() }
 }
 
@@ -74,13 +74,32 @@ try {
         Assert-Fails { Update-Harness } 'Unexpected*'
         Assert-Equal (Get-Item "$homeDir\current").Target $first
         $probeVersion = $expectedVersion
-        Test-InterruptedActivation
+        Test-InterruptedActivation '1.10.0'
+        Assert-Equal (Test-Path "$homeDir\previous") $false
         Update-Harness
         Assert-Equal (Get-HarnessVersion "$homeDir\current") ([version]'1.11.0')
         Assert-Equal (Get-Item "$homeDir\previous").Target $first
         $releases = '["1.12.0"]'
         $expectedVersion = $probeVersion = '1.12.0'
+        $second = (Get-Item "$homeDir\current").Target
+        Test-InterruptedActivation '1.11.0'
+        Assert-Equal (Get-Item "$homeDir\current").Target $second
+        Assert-Equal (Get-Item "$homeDir\previous").Target $first
+        Assert-Equal (Get-HarnessVersion "$homeDir\previous") ([version]'1.10.0')
+        $releases = '["2.0.0-rc1"]'
+        Assert-Fails { Update-Harness } 'No stable*'
+        Assert-Equal (Test-Path "$homeDir\pending-rollback") $false
+        Assert-Equal (Get-Item "$homeDir\previous").Target $first
+        $releases = '["1.12.0"]'
         Update-Harness
+        Assert-Equal (Get-HarnessVersion "$homeDir\current") ([version]'1.12.0')
+        Assert-Equal (Get-Item "$homeDir\previous").Target $second
+        Assert-Equal (Test-Path "$homeDir\pending-rollback") $false
+        [IO.Directory]::Move("$homeDir\previous", "$homeDir\pending-rollback")
+        New-Item -ItemType Junction -Path "$homeDir\previous" -Target $first | Out-Null
+        Update-Harness
+        Assert-Equal (Test-Path "$homeDir\pending-rollback") $false
+        Assert-Equal (Get-Item "$homeDir\previous").Target $second
         Assert-Equal (Get-HarnessVersion $first) ([version]'1.10.0')
         Assert-Equal (Get-HarnessVersion "$homeDir\previous") ([version]'1.11.0')
         [IO.Directory]::Delete("$homeDir\current")
