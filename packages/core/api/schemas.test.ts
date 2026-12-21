@@ -198,6 +198,28 @@ describe("IssueSchema (via ListIssuesResponseSchema)", () => {
     expect(parsed.issues[0]?.id).toBe(baseIssue.id);
     expect(parsed.issues[0]?.status_name).toBeUndefined();
   });
+  it("parses thinking_level and degrades safely when omitted or malformed", () => {
+    const withLevel = ListIssuesResponseSchema.parse({
+      issues: [{ ...baseIssue, thinking_level: "high" }],
+      total: 1,
+    });
+    expect(withLevel.issues[0]?.thinking_level).toBe("high");
+
+    const omitted = ListIssuesResponseSchema.parse({
+      issues: [baseIssue],
+      total: 1,
+    });
+    expect(omitted.issues[0]?.thinking_level).toBeNull();
+
+    for (const bad of [42, { level: "high" }, ["high"], true]) {
+      const parsed = ListIssuesResponseSchema.parse({
+        issues: [{ ...baseIssue, thinking_level: bad }],
+        total: 1,
+      });
+      expect(parsed.issues).toHaveLength(1);
+      expect(parsed.issues[0]?.thinking_level).toBeNull();
+    }
+  });
   it("keeps the issue while independently dropping a malformed source context", () => {
     const parsed = ListIssuesResponseSchema.parse({
       issues: [{ ...baseIssue, source_context: { snapshot: "bad" } }],

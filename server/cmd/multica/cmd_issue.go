@@ -506,7 +506,7 @@ var validIssueFields = []string{
 	"id", "workspace_id", "number", "identifier", "title", "description",
 	"status", "status_category", "status_name", "priority", "assignee_type",
 	"assignee_id", "creator_type", "creator_id", "parent_issue_id",
-	"duplicate_of", "project_id", "position", "stage", "start_date", "due_date", "created_at",
+	"duplicate_of", "project_id", "position", "stage", "thinking_level", "start_date", "due_date", "created_at",
 	"updated_at", "revision", "last_activity_at", "metadata", "properties",
 	"labels",
 }
@@ -631,6 +631,7 @@ func init() {
 	issueCreateCmd.Flags().String("assignee-id", "", "Assignee UUID — member, agent, or squad (mutually exclusive with --assignee)")
 	issueCreateCmd.Flags().String("parent", "", "Parent issue ID")
 	issueCreateCmd.Flags().Int("stage", 0, "Stage ordinal (>=1) grouping this sub-issue into an ordered barrier group under its parent; omit for unstaged. The parent assignee is woken only when every sub-issue in a stage finishes.")
+	issueCreateCmd.Flags().String("thinking-level", "", "Reasoning effort override for agent runs on this issue (e.g. low, medium, high, max, xhigh; omit to inherit agent default)")
 	issueCreateCmd.Flags().String("project", "", "Project ID")
 	issueCreateCmd.Flags().String("start-date", "", "Start date (calendar day, YYYY-MM-DD)")
 	issueCreateCmd.Flags().String("due-date", "", "Due date (calendar day, YYYY-MM-DD)")
@@ -656,6 +657,7 @@ func init() {
 	issueUpdateCmd.Flags().String("due-date", "", "New due date (calendar day, YYYY-MM-DD)")
 	issueUpdateCmd.Flags().String("parent", "", "Parent issue ID (use --parent \"\" to clear)")
 	issueUpdateCmd.Flags().Int("stage", 0, "Stage ordinal (>=1) for this sub-issue; see `issue create --stage`")
+	issueUpdateCmd.Flags().String("thinking-level", "", "Reasoning effort override for agent runs on this issue (use --thinking-level \"\" to clear and inherit agent default)")
 	issueUpdateCmd.Flags().Float64("position", 0, "Ordering position within the board column (lower sorts first); prefer `issue reorder` for relative moves")
 	issueUpdateCmd.Flags().Bool("no-start", false, "Apply the update without starting an agent run")
 	issueUpdateCmd.Flags().String("duplicate-of", "", "Mark the issue as a duplicate of this original issue (key like MUL-123, or full UUID) and cancel it; --status, if given, must be cancelled, and description/attachment changes must go in a separate update")
@@ -1508,6 +1510,9 @@ func runIssueCreate(cmd *cobra.Command, _ []string) error {
 		}
 		body["stage"] = stage
 	}
+	if v, _ := cmd.Flags().GetString("thinking-level"); v != "" {
+		body["thinking_level"] = v
+	}
 	if v, _ := cmd.Flags().GetString("start-date"); v != "" {
 		body["start_date"] = v
 	}
@@ -1774,6 +1779,14 @@ func runIssueUpdate(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("--stage must be >= 1")
 		}
 		body["stage"] = stage
+	}
+	if cmd.Flags().Changed("thinking-level") {
+		v, _ := cmd.Flags().GetString("thinking-level")
+		if v == "" {
+			body["thinking_level"] = nil
+		} else {
+			body["thinking_level"] = v
+		}
 	}
 	if cmd.Flags().Changed("position") {
 		v, _ := cmd.Flags().GetFloat64("position")
