@@ -234,7 +234,12 @@ function Get-DailyTaskParameters([string]$UserSid = [Security.Principal.WindowsI
 
 function Ensure-DailyTask($Parameters, [scriptblock]$Lookup, [scriptblock]$Register) {
     $name = $Parameters.TaskName
-    $existing = & $Lookup $name
+    try {
+        $existing = & $Lookup $name
+    } catch {
+        if (($_.FullyQualifiedErrorId -split ',', 2)[0] -ne 'CmdletizationQuery_NotFound_TaskPath') { throw }
+        $existing = $null
+    }
     if ($null -eq $existing) {
         & $Register $Parameters
         return

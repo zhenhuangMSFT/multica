@@ -93,7 +93,15 @@ try {
         $RegisterDaily = $true
         $tasks = @{}
         $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        $lookup = { param($TaskName) $tasks[$TaskName] }
+        $lookup = {
+            param($TaskName)
+            if (!$tasks.Count) {
+                throw [Management.Automation.ErrorRecord]::new(
+                    [Exception]::new('Empty task folder'), 'CmdletizationQuery_NotFound_TaskPath,Get-ScheduledTask',
+                    [Management.Automation.ErrorCategory]::ObjectNotFound, '\')
+            }
+            $tasks[$TaskName]
+        }
         $failCopilot = $true
         $register = {
             param($Definition)
@@ -104,6 +112,9 @@ try {
                 Schedule = '03:00'
             })
         }
+        $denied = { throw [UnauthorizedAccessException]::new('Scheduler access denied') }
+        Assert-Fails { Invoke-HarnessUpdates $denied $register } 'Scheduler access denied'
+        Assert-Equal $tasks.Count 0
         Assert-Fails { Invoke-HarnessUpdates $lookup $register } 'Simulated registration failure'
         Assert-Equal $tasks.Count 1
         $codex = $tasks["Multica-Update-codex-$sid"]
