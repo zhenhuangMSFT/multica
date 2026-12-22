@@ -232,27 +232,56 @@ function Get-DailyTaskParameters([string]$UserSid = [Security.Principal.WindowsI
     }
 }
 
-function Invoke-ProviderUpdate([string]$Provider) {
+function Ensure-DailyTask($Parameters, [scriptblock]$Lookup, [scriptblock]$Register) {
+    $name = $Parameters.TaskName
+    $existing = & $Lookup $name
+    if ($null -eq $existing) {
+        & $Register $Parameters
+        return
+    }
+
+    $owner = $existing.Principal.UserId
+    if ($owner -and $owner -notlike 'S-1-*') {
+        try {
+            $owner = [Security.Principal.NTAccount]::new($owner).Translate([Security.Principal.SecurityIdentifier]).Value
+        } catch { throw "Conflicting scheduled task '$name': cannot verify owner" }
+    }
+    $actions = @($existing.Actions)
+    if ($owner -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -or
+        $actions.Count -ne 1 -or !$actions[0].PSObject.Properties['Execute'] -or
+        $actions[0].Execute -ne $Parameters.Action.Execute -or
+        $actions[0].Arguments -ne $Parameters.Action.Arguments -or $actions[0].WorkingDirectory) {
+        throw "Conflicting scheduled task '$name': owner or action differs; inspect it in Task Scheduler before retrying"
+    }
+    Write-Verbose "Keeping existing task '$name' and its schedule"
+}
+
+function Invoke-ProviderUpdate([string]$Provider, [scriptblock]$Lookup, [scriptblock]$Register) {
     $homeDir = [IO.Directory]::CreateDirectory((Join-Path $Root $Provider)).FullName
     $lock = [IO.File]::Open("$homeDir\update.lock", 'OpenOrCreate', 'Write', 'None')
     try {
         Push-Location -LiteralPath $homeDir
         try { Update-Harness } finally { Pop-Location }
         if ($RegisterDaily) {
-            $parameters = Get-DailyTaskParameters
-            Register-ScheduledTask @parameters
+            Ensure-DailyTask (Get-DailyTaskParameters) $Lookup $Register
         }
     } finally { $lock.Dispose() }
 }
 
-function Invoke-HarnessUpdates {
+function Invoke-HarnessUpdates([scriptblock]$Lookup, [scriptblock]$Register) {
     if ($Provider -eq 'all') {
-        foreach ($name in 'codex', 'copilot', 'claude') { Invoke-ProviderUpdate $name }
+        foreach ($name in 'codex', 'copilot', 'claude') { Invoke-ProviderUpdate $name $Lookup $Register }
     } else {
-        Invoke-ProviderUpdate $Provider.ToLowerInvariant()
+        Invoke-ProviderUpdate $Provider.ToLowerInvariant() $Lookup $Register
     }
 }
 
 if ($MyInvocation.InvocationName -eq '.') { return }
 if (!$IsWindows) { throw 'Windows is required' }
-Invoke-HarnessUpdates
+Invoke-HarnessUpdates -Lookup {
+    param($TaskName)
+    Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object TaskName -eq $TaskName
+} -Register {
+    param($Definition)
+    Register-ScheduledTask @Definition -ErrorAction Stop
+}

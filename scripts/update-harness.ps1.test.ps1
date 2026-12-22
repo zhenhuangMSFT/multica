@@ -89,8 +89,36 @@ try {
         $Provider = 'all'
         $RegisterDaily = $false
         function Update-Harness { Split-Path $homeDir -Leaf }
-        function Register-ScheduledTask { throw 'Unexpected task registration' }
         Assert-Equal ((Invoke-HarnessUpdates) -join ',') 'codex,copilot,claude'
+        $RegisterDaily = $true
+        $tasks = @{}
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $lookup = { param($TaskName) $tasks[$TaskName] }
+        $failCopilot = $true
+        $register = {
+            param($Definition)
+            if ($failCopilot -and $Provider -eq 'copilot') { throw 'Simulated registration failure' }
+            $tasks.Add($Definition.TaskName, @{
+                Principal = @{ UserId = $sid }
+                Actions = @($Definition.Action)
+                Schedule = '03:00'
+            })
+        }
+        Assert-Fails { Invoke-HarnessUpdates $lookup $register } 'Simulated registration failure'
+        Assert-Equal $tasks.Count 1
+        $codex = $tasks["Multica-Update-codex-$sid"]
+        $codex.Schedule = '06:30'
+        $failCopilot = $false
+        Assert-Equal ((Invoke-HarnessUpdates $lookup $register) -join ',') 'codex,copilot,claude'
+        Assert-Equal $tasks.Count 3
+        Assert-Equal $tasks["Multica-Update-codex-$sid"].Schedule '06:30'
+        Assert-Equal ((Invoke-HarnessUpdates $lookup $register) -join ',') 'codex,copilot,claude'
+        $codex.Principal.UserId = 'S-1-5-18'
+        Assert-Fails { Invoke-HarnessUpdates $lookup $register } 'Conflicting scheduled task*codex*'
+        $codex.Principal.UserId = $sid
+        $Root = Join-Path $testRoot 'other'
+        Assert-Fails { Invoke-HarnessUpdates $lookup $register } 'Conflicting scheduled task*codex*'
+        Assert-Equal $tasks.Count 3
     }
     foreach ($Provider in 'codex', 'copilot', 'claude') {
         $expectedPackage = if ($Provider -eq 'codex') { '@openai/codex' } else { '@github/copilot' }

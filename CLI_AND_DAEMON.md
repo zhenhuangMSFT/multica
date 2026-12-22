@@ -38,6 +38,10 @@ pwsh -NoProfile -File .\scripts\update-harness.ps1 -Provider claude -RegisterDai
 
 Use `-Provider all` to run Codex, Copilot and Claude sequentially with separate
 locks and optional tasks. A failure stops the run; earlier updates remain active.
+Retry the same command after fixing the failure. Existing tasks with the same
+user and launch action retain their schedules and enabled/disabled state.
+If the owner or action differs (including script or root path), setup stops
+without overwriting the task. Inspect the named task before retrying.
 Each command runs once, then registers a per-user Windows task at 03:00 local
 time (with missed starts enabled). The user must be signed in. Omit
 `-RegisterDaily` for a one-time check. To change the schedule use Task Scheduler.
