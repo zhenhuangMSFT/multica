@@ -8,6 +8,7 @@ cursor-agent
 deveco
 dim
 dsh
+freehand
 grok
 hermes
 kimi
