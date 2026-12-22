@@ -23,17 +23,25 @@ cp server/bin/multica /usr/local/bin/multica
 
 #### Windows harness updates (opt-in)
 
-Multica's own updater does not update agent executables. To manage Codex and/or
-GitHub Copilot on Windows, place `scripts/update-harness.ps1` in a persistent,
-trusted directory. Run as the daemon user with PowerShell 7.2+, Node.js, npm
-and an approved npm registry. Use a private local NTFS directory, not a shared
+Multica's own updater does not update agent executables. To manage Codex,
+GitHub Copilot or Claude Code, place `scripts/update-harness.ps1` in a persistent,
+trusted directory. Run as the daemon user with PowerShell 7.2+ on Windows x64.
+Codex and Copilot also require Node.js, npm and an approved npm registry.
+Use a private local NTFS directory, not a shared
 workspace. Run only the commands for providers you want managed:
 
 ```powershell
 pwsh -NoProfile -File .\scripts\update-harness.ps1 -Provider codex -RegisterDaily
 pwsh -NoProfile -File .\scripts\update-harness.ps1 -Provider copilot -RegisterDaily
+pwsh -NoProfile -File .\scripts\update-harness.ps1 -Provider claude -RegisterDaily
 ```
 
+Use `-Provider all` to run Codex, Copilot and Claude sequentially with separate
+locks and optional tasks. A failure stops the run; earlier updates remain active.
+Retry the same command after fixing the failure. Existing tasks with the same
+user and launch action retain their schedules and enabled/disabled state.
+If the owner or action differs (including script or root path), setup stops
+without overwriting the task. Inspect the named task before retrying.
 Each command runs once, then registers a per-user Windows task at 03:00 local
 time (with missed starts enabled). The user must be signed in. Omit
 `-RegisterDaily` for a one-time check. To change the schedule use Task Scheduler.
@@ -43,15 +51,32 @@ then restart it once during an approved maintenance window:
 ```powershell
 $env:MULTICA_CODEX_PATH = "$env:LOCALAPPDATA\Multica\harnesses\codex\current\codex.exe"
 $env:MULTICA_COPILOT_PATH = "$env:LOCALAPPDATA\Multica\harnesses\copilot\current\copilot.exe"
+$env:MULTICA_CLAUDE_PATH = "$env:LOCALAPPDATA\Multica\harnesses\claude\current\claude.exe"
 ```
 
-The updater selects the highest stable three-part version in the configured
+For Claude, the updater reads `https://downloads.claude.ai/claude-code-releases/stable`
+and that version's `manifest.json`. It verifies the `win32-x64` executable against
+the manifest SHA-256 and a valid Anthropic, PBC Authenticode signature before
+probing `--version`. Verified releases live under `claude\<version>-<sha256>`.
+The updater skips equal or newer managed versions, not external installations.
+
+For Codex and Copilot the updater selects the highest stable three-part version in the configured
 registry, never a prerelease or downgrade of the managed copy. It installs into
 a fresh prefix with npm lifecycle scripts disabled and requires a matching
 native `--version` before switching the `current` junction. This trusts the
 registry and publisher; it does not verify model access or sign in. Check the
 initial version against your existing pin before switching. Later launches
 resolve the new target; running processes keep their original files.
+
+Alternatively, a stable daemon entry such as `bin\claude.exe` can be a file
+symlink to `<Root>\claude\current\claude.exe`. Do not link directly to the
+resolved version. Establish the entry once under exclusive maintenance; the
+updater does not migrate existing binaries, WinGet links or shims. Subsequent
+junction changes need no daemon restart: built-in Windows launches resolve
+the entry per task. Keep the entire Codex package: `current` points to its
+`bin` directory, with `codex-package.json`, `codex-path` and `codex-resources`
+in the parent and helper executables alongside `codex.exe`. Copying just the
+executable can break launches. An updater lock does not pause job admission.
 
 Copilot's version probe sets `COPILOT_AUTO_UPDATE=false` only in the probe
 process so it checks the staged executable, not a cached download. Copilot
@@ -64,19 +89,26 @@ move `current` out of the launch path. If PowerShell cannot compile the native
 helper or NTFS rejects the change, the old target stays available. The updater
 stages the old target as `pending-rollback` and updates `previous` only after
 `current` switches. If interrupted, the next check reconciles the staged link
-before querying npm, preserving `previous` if the switch did not happen.
+before querying the release source, preserving `previous` if the switch did not happen.
 
 Task names include the daemon user's Windows SID. Check status as that user
-(substitute `copilot` for `codex` as needed):
+(substitute `codex` or `copilot` for `claude` as needed). For one-time installs
+skip the task query. Runtime registration can lag until the next successful
+10-minute version probe and re-registration:
 
 ```powershell
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$taskName = "Multica-Update-codex-$sid"
+$taskName = "Multica-Update-claude-$sid"
 Get-ScheduledTaskInfo -TaskName $taskName
+$managed = "$env:LOCALAPPDATA\Multica\harnesses\claude"
+Get-Item "$managed\current" | Select-Object Target
+& "$managed\current\claude.exe" --version
+multica runtime list --output json
 ```
 
-For rollback, run `Disable-ScheduledTask -TaskName $taskName`, wait for any
-in-progress update to finish, then point the daemon at `previous` instead of
+For rollback, run `Disable-ScheduledTask -TaskName $taskName` if scheduled, wait for any
+in-progress update to finish, verify `previous` (for Claude, `& "$managed\previous\claude.exe" --version`),
+then point the daemon at `previous` instead of
 `current` (or the original pin) and restart when drained. Old releases are
 retained; periodically remove unused prefixes only after draining and checking
 both junction targets.

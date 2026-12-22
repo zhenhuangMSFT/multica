@@ -31,6 +31,33 @@ function npm.cmd {
     [IO.File]::WriteAllText("$native\version.txt", $probeVersion)
 }
 
+$fixtureBinary = "$env:SystemRoot\System32\cmd.exe"
+$fixtureHash = (Get-FileHash $fixtureBinary).Hash.ToLowerInvariant()
+$fixtureBase = 'https://downloads.claude.ai/claude-code-releases'
+$signatureStatus = 'Valid'
+$publisher = 'CN="Anthropic, PBC", O="Anthropic, PBC"'
+$checksum = $fixtureHash
+
+function Invoke-RestMethod($Uri, $TimeoutSec) {
+    Assert-Equal $Provider 'claude'
+    $channel = @($releases | ConvertFrom-Json)[-1]
+    if ($Uri -eq "$fixtureBase/stable") { return $channel }
+    Assert-Equal $Uri "$fixtureBase/$channel/manifest.json"
+    return @{ version = $channel; platforms = @{ 'win32-x64' = @{ binary = 'claude.exe'; checksum = $checksum } } }
+}
+
+function Invoke-WebRequest($Uri, $OutFile, $TimeoutSec) {
+    Assert-Equal $Uri "$fixtureBase/$expectedVersion/win32-x64/claude.exe"
+    $script:installs++
+    Copy-Item -LiteralPath $fixtureBinary -Destination $OutFile
+    [IO.File]::WriteAllText((Join-Path (Split-Path $OutFile) 'version.txt'), "$probeVersion (Claude Code)")
+}
+
+function Get-AuthenticodeSignature($LiteralPath) {
+    Assert-Equal (Split-Path $LiteralPath -Leaf) 'claude.exe'
+    return @{ Status = $signatureStatus; SignerCertificate = @{ Subject = $publisher } }
+}
+
 function Get-HarnessVersion([string]$Directory) {
     Read-HarnessVersion ([IO.File]::ReadAllText("$Directory\version.txt"))
 }
@@ -57,20 +84,86 @@ Assert-Fails { Read-HarnessVersion '1.0.125.1' } '*Cannot verify*'
 Assert-Fails { Read-HarnessVersion '1.0.42-beta' } '*Cannot verify*'
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) "multica harness $([guid]::NewGuid())"
 try {
-    foreach ($Provider in 'codex', 'copilot') {
+    & {
+        $Root = Join-Path $testRoot 'all'
+        $Provider = 'all'
+        $RegisterDaily = $false
+        function Update-Harness { Split-Path $homeDir -Leaf }
+        Assert-Equal ((Invoke-HarnessUpdates) -join ',') 'codex,copilot,claude'
+        $RegisterDaily = $true
+        $tasks = @{}
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $lookup = {
+            param($TaskName)
+            if (!$tasks.Count) {
+                throw [Management.Automation.ErrorRecord]::new(
+                    [Exception]::new('Empty task folder'), 'CmdletizationQuery_NotFound_TaskPath,Get-ScheduledTask',
+                    [Management.Automation.ErrorCategory]::ObjectNotFound, '\')
+            }
+            $tasks[$TaskName]
+        }
+        $failCopilot = $true
+        $register = {
+            param($Definition)
+            if ($failCopilot -and $Provider -eq 'copilot') { throw 'Simulated registration failure' }
+            $tasks.Add($Definition.TaskName, @{
+                Principal = @{ UserId = $sid }
+                Actions = @($Definition.Action)
+                Schedule = '03:00'
+            })
+        }
+        $denied = { throw [UnauthorizedAccessException]::new('Scheduler access denied') }
+        Assert-Fails { Invoke-HarnessUpdates $denied $register } 'Scheduler access denied'
+        Assert-Equal $tasks.Count 0
+        Assert-Fails { Invoke-HarnessUpdates $lookup $register } 'Simulated registration failure'
+        Assert-Equal $tasks.Count 1
+        $codex = $tasks["Multica-Update-codex-$sid"]
+        $codex.Schedule = '06:30'
+        $failCopilot = $false
+        Assert-Equal ((Invoke-HarnessUpdates $lookup $register) -join ',') 'codex,copilot,claude'
+        Assert-Equal $tasks.Count 3
+        Assert-Equal $tasks["Multica-Update-codex-$sid"].Schedule '06:30'
+        Assert-Equal ((Invoke-HarnessUpdates $lookup $register) -join ',') 'codex,copilot,claude'
+        $codex.Principal.UserId = 'S-1-5-18'
+        Assert-Fails { Invoke-HarnessUpdates $lookup $register } 'Conflicting scheduled task*codex*'
+        $codex.Principal.UserId = $sid
+        $Root = Join-Path $testRoot 'other'
+        Assert-Fails { Invoke-HarnessUpdates $lookup $register } 'Conflicting scheduled task*codex*'
+        Assert-Equal $tasks.Count 3
+    }
+    foreach ($Provider in 'codex', 'copilot', 'claude') {
         $expectedPackage = if ($Provider -eq 'codex') { '@openai/codex' } else { '@github/copilot' }
         $homeDir = [IO.Directory]::CreateDirectory("$testRoot\$Provider").FullName
         $script:installs = 0
         $releases = '["1.9.0", "1.10.0", "2.0.0-alpha", "2.1.0-win32-x64"]'
         $expectedVersion = $probeVersion = '1.10.0'
+        if ($Provider -eq 'claude') {
+            $releases = '["1.10.0"]'
+            Assert-Fails { Read-HarnessVersion 'codex-cli 1.10.0' } '*Cannot verify*'
+        }
         Update-Harness
         $first = (Get-Item "$homeDir\current").Target
+        if ($Provider -eq 'claude') { Assert-Equal $first "$homeDir\1.10.0-$fixtureHash" }
         Update-Harness
         $releases = '["1.9.0"]'
         Update-Harness
         Assert-Equal $script:installs 1
         $releases = '["1.11.0"]'
         $expectedVersion = '1.11.0'
+        if ($Provider -eq 'claude') {
+            $checksum = 'bad'
+            Assert-Fails { Update-Harness } 'Invalid Claude release manifest'
+            $checksum = '0' * 64
+            Assert-Fails { Update-Harness } 'Claude SHA-256*'
+            $checksum = $fixtureHash
+            $signatureStatus = 'NotTrusted'
+            Assert-Fails { Update-Harness } 'Invalid Claude signature*'
+            $signatureStatus = 'Valid'
+            $publisher = 'CN="Anthropic, PBC" impostor'
+            Assert-Fails { Update-Harness } 'Invalid Claude signature*'
+            $publisher = 'CN="Anthropic, PBC"'
+            Assert-Equal (Test-Path "$homeDir\1.11.0-$fixtureHash") $false
+        }
         Assert-Fails { Update-Harness } 'Unexpected*'
         Assert-Equal (Get-Item "$homeDir\current").Target $first
         $probeVersion = $expectedVersion

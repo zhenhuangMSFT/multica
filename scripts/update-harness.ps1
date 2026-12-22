@@ -1,12 +1,50 @@
 #requires -Version 7.2
 param(
-    [Parameter(Mandatory)][ValidateSet('codex', 'copilot')][string]$Provider,
+    [Parameter(Mandatory)][ValidateSet('codex', 'copilot', 'claude', 'all')][string]$Provider,
     [string]$Root = "$env:LOCALAPPDATA\Multica\harnesses",
     [switch]$RegisterDaily
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$claudeBase = 'https://downloads.claude.ai/claude-code-releases'
+
+function Get-ClaudeRelease {
+    $stable = (Invoke-RestMethod -Uri "$claudeBase/stable" -TimeoutSec 30).Trim()
+    if ($stable -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') { throw 'No stable Claude release' }
+    $manifest = Invoke-RestMethod -Uri "$claudeBase/$stable/manifest.json" -TimeoutSec 30
+    $asset = $manifest.platforms.'win32-x64'
+    if ($manifest.version -cne $stable -or $asset.binary -cne 'claude.exe' -or
+        $asset.checksum -notmatch '\A[0-9a-f]{64}\z') { throw 'Invalid Claude release manifest' }
+    return @{ Version = [version]$stable; Hash = $asset.checksum.ToLowerInvariant() }
+}
+
+function Install-ClaudeRelease($Release) {
+    $version = $Release.Version
+    $destination = Join-Path $homeDir "$version-$($Release.Hash)"
+    $staging = Join-Path $homeDir ([guid]::NewGuid().ToString('N'))
+    try {
+        $directory = $destination
+        if (!(Test-Path -LiteralPath $destination)) {
+            $directory = (New-Item -ItemType Directory -Path $staging).FullName
+            Invoke-WebRequest -Uri "$claudeBase/$version/win32-x64/claude.exe" -OutFile "$directory\claude.exe" -TimeoutSec 300
+        }
+        $binary = "$directory\claude.exe"
+        if ((Get-Item -LiteralPath $directory).LinkType -or (Get-Item -LiteralPath $binary).LinkType -or
+            (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -ne $Release.Hash) {
+            throw 'Claude SHA-256 verification failed'
+        }
+        $signature = Get-AuthenticodeSignature -LiteralPath $binary
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '^CN="Anthropic, PBC"(?:,|$)') {
+            throw 'Invalid Claude signature or publisher'
+        }
+        if ((Get-HarnessVersion $directory) -ne $version) { throw "Unexpected Claude version, expected $version" }
+        if ($directory -ne $destination) { [IO.Directory]::Move($directory, $destination) }
+        return $destination
+    } finally {
+        if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
+    }
+}
 
 function Get-StableRelease([string]$Package) {
     $versions = & npm.cmd view $Package versions --json --fetch-retries=1 --fetch-timeout=30000
@@ -17,7 +55,7 @@ function Get-StableRelease([string]$Package) {
     return $latest
 }
 
-function Install-Release([string]$Package, [version]$Version, [string]$Prefix) {
+function Install-NpmPackage([string]$Package, [version]$Version, [string]$Prefix) {
     & npm.cmd install --global --prefix $Prefix "$Package@$Version" --ignore-scripts --include=optional --no-audit --no-fund --fetch-retries=1 --fetch-timeout=60000 | Out-Host
     if ($LASTEXITCODE) { throw "Cannot install $Package@$Version" }
     $executables = @(Get-ChildItem -LiteralPath "$Prefix\node_modules" -Recurse -File -Filter "$Provider.exe")
@@ -26,6 +64,10 @@ function Install-Release([string]$Package, [version]$Version, [string]$Prefix) {
 }
 
 function Read-HarnessVersion([string]$Text) {
+    if ($Provider -eq 'claude') {
+        if ($Text -cnotmatch '^(\d+\.\d+\.\d+) \(Claude Code\)$') { throw 'Cannot verify Claude version' }
+        return [version]$Matches[1]
+    }
     if ($Text -notmatch '^(?:codex-cli |GitHub Copilot (?:CLI )?(?:version )?|copilot )?v?(\d+\.\d+\.\d+)\.?(?=\s|$)') {
         throw "Cannot verify $Provider version"
     }
@@ -113,7 +155,6 @@ function Complete-RollbackLink([string]$Current, [string]$Previous, [string]$Pen
 }
 
 function Update-Harness {
-    $package = if ($Provider -eq 'codex') { '@openai/codex' } else { '@github/copilot' }
     $current = Join-Path $homeDir 'current'
     $previous = Join-Path $homeDir 'previous'
     $pending = Join-Path $homeDir 'pending-rollback'
@@ -132,23 +173,21 @@ function Update-Harness {
     if (!(Test-Path -LiteralPath $current) -and (Test-Path -LiteralPath $previous)) {
         [IO.Directory]::Move($previous, $current)
     }
-    $latest = Get-StableRelease $package
+    if ($Provider -eq 'claude') {
+        $release = Get-ClaudeRelease
+        $latest = $release.Version
+    } else {
+        $package = if ($Provider -eq 'codex') { '@openai/codex' } else { '@github/copilot' }
+        $latest = Get-StableRelease $package
+    }
     if ((Test-Path -LiteralPath $current) -and (Get-HarnessVersion $current) -ge $latest) { return }
 
-    $prefix = Join-Path $homeDir "$latest-$([guid]::NewGuid().ToString('N'))"
-    try {
-        $candidate = Install-Release $package $latest $prefix
-        if ((Get-HarnessVersion $candidate) -ne $latest) { throw "Unexpected $Provider version, expected $latest" }
-    } catch {
-        if (Test-Path -LiteralPath $prefix) {
-            $failed = Get-Item -LiteralPath $prefix
-            if (!$failed.LinkType -and $failed.Parent.FullName -eq $homeDir -and $failed.FullName -eq $prefix) {
-                Remove-Item -LiteralPath $failed.FullName -Recurse -Force
-            }
-        }
-        throw
+    if ($Provider -eq 'claude') {
+        $candidate = Install-ClaudeRelease $release
+    } else {
+        $candidate = Install-NpmRelease $package $latest
     }
-    $next = "$prefix.next"
+    $next = Join-Path $homeDir "$([guid]::NewGuid().ToString('N')).next"
     New-Item -ItemType Junction -Path $next -Target $candidate | Out-Null
     if (Test-Path -LiteralPath $current) {
         try {
@@ -160,6 +199,23 @@ function Update-Harness {
         [IO.Directory]::Move($next, $current)
     }
     Write-Output "Activated $Provider $latest at $current\$Provider.exe"
+}
+
+function Install-NpmRelease([string]$Package, [version]$Latest) {
+    $prefix = Join-Path $homeDir "$latest-$([guid]::NewGuid().ToString('N'))"
+    try {
+        $candidate = Install-NpmPackage $Package $Latest $prefix
+        if ((Get-HarnessVersion $candidate) -ne $latest) { throw "Unexpected $Provider version, expected $latest" }
+    } catch {
+        if (Test-Path -LiteralPath $prefix) {
+            $failed = Get-Item -LiteralPath $prefix
+            if (!$failed.LinkType -and $failed.Parent.FullName -eq $homeDir -and $failed.FullName -eq $prefix) {
+                Remove-Item -LiteralPath $failed.FullName -Recurse -Force
+            }
+        }
+        throw
+    }
+    return $candidate
 }
 
 function Get-DailyTaskParameters([string]$UserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
@@ -176,16 +232,61 @@ function Get-DailyTaskParameters([string]$UserSid = [Security.Principal.WindowsI
     }
 }
 
+function Ensure-DailyTask($Parameters, [scriptblock]$Lookup, [scriptblock]$Register) {
+    $name = $Parameters.TaskName
+    try {
+        $existing = & $Lookup $name
+    } catch {
+        if (($_.FullyQualifiedErrorId -split ',', 2)[0] -ne 'CmdletizationQuery_NotFound_TaskPath') { throw }
+        $existing = $null
+    }
+    if ($null -eq $existing) {
+        & $Register $Parameters
+        return
+    }
+
+    $owner = $existing.Principal.UserId
+    if ($owner -and $owner -notlike 'S-1-*') {
+        try {
+            $owner = [Security.Principal.NTAccount]::new($owner).Translate([Security.Principal.SecurityIdentifier]).Value
+        } catch { throw "Conflicting scheduled task '$name': cannot verify owner" }
+    }
+    $actions = @($existing.Actions)
+    if ($owner -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -or
+        $actions.Count -ne 1 -or !$actions[0].PSObject.Properties['Execute'] -or
+        $actions[0].Execute -ne $Parameters.Action.Execute -or
+        $actions[0].Arguments -ne $Parameters.Action.Arguments -or $actions[0].WorkingDirectory) {
+        throw "Conflicting scheduled task '$name': owner or action differs; inspect it in Task Scheduler before retrying"
+    }
+    Write-Verbose "Keeping existing task '$name' and its schedule"
+}
+
+function Invoke-ProviderUpdate([string]$Provider, [scriptblock]$Lookup, [scriptblock]$Register) {
+    $homeDir = [IO.Directory]::CreateDirectory((Join-Path $Root $Provider)).FullName
+    $lock = [IO.File]::Open("$homeDir\update.lock", 'OpenOrCreate', 'Write', 'None')
+    try {
+        Push-Location -LiteralPath $homeDir
+        try { Update-Harness } finally { Pop-Location }
+        if ($RegisterDaily) {
+            Ensure-DailyTask (Get-DailyTaskParameters) $Lookup $Register
+        }
+    } finally { $lock.Dispose() }
+}
+
+function Invoke-HarnessUpdates([scriptblock]$Lookup, [scriptblock]$Register) {
+    if ($Provider -eq 'all') {
+        foreach ($name in 'codex', 'copilot', 'claude') { Invoke-ProviderUpdate $name $Lookup $Register }
+    } else {
+        Invoke-ProviderUpdate $Provider.ToLowerInvariant() $Lookup $Register
+    }
+}
+
 if ($MyInvocation.InvocationName -eq '.') { return }
 if (!$IsWindows) { throw 'Windows is required' }
-$Provider = $Provider.ToLowerInvariant()
-$homeDir = [IO.Directory]::CreateDirectory((Join-Path $Root $Provider)).FullName
-$lock = [IO.File]::Open("$homeDir\update.lock", 'OpenOrCreate', 'Write', 'None')
-try {
-    Push-Location -LiteralPath $homeDir
-    try { Update-Harness } finally { Pop-Location }
-    if ($RegisterDaily) {
-        $parameters = Get-DailyTaskParameters
-        Register-ScheduledTask @parameters
-    }
-} finally { $lock.Dispose() }
+Invoke-HarnessUpdates -Lookup {
+    param($TaskName)
+    Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object TaskName -eq $TaskName
+} -Register {
+    param($Definition)
+    Register-ScheduledTask @Definition -ErrorAction Stop
+}
