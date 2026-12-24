@@ -17,9 +17,11 @@ import { AppLink, useBackOrReplace } from "../../navigation";
 import { IssueDuplicateBanner, IssueDuplicatesSection, isDuplicateIssue } from "./issue-duplicates";
 import {
   Archive,
+  ArrowUpDown,
   Calendar,
   CalendarClock,
   CalendarDays,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -153,10 +155,15 @@ import {
   useResolvedExpandStore,
   useSubIssuesCollapseStore,
   useSubIssueDisplayStore,
+  useTimelineSortStore,
   SUB_ISSUE_ROW_PROPERTY_KEYS,
   type SubIssueRowProperties,
   type SubIssueRowPropertyKey,
 } from "@multica/core/issues/stores";
+import {
+  threadLatestActivityAt,
+  type TimelineSortSlot,
+} from "@multica/core/issues/timeline-sort";
 import { useIssueSelectionStore } from "@multica/core/issues/stores/selection-store";
 import { BatchActionToolbar } from "./batch-action-toolbar";
 import { useIssueTimeline } from "../hooks/use-issue-timeline";
@@ -1595,6 +1602,9 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
     }
   }, [issue, issueLoading, onDelete]);
 
+  const activeIssueIdRef = useRef(id);
+  activeIssueIdRef.current = id;
+
   // Custom hooks — encapsulate timeline, reactions, subscribers
   const {
     timeline, loading: timelineLoading,
@@ -1604,6 +1614,22 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
   } = useIssueTimeline(id, user?.id, {
     recentWindowEnabled: lengthyNavigationEnabled,
   });
+
+  // Track successful local replies at the issue level rather than inside
+  // ReplyInput's onAccepted callback: the server broadcasts `comment:created`
+  // before the POST response returns, so in `latest_reply` mode Virtuoso can
+  // move and unmount the replying row before the POST promise settles.
+  const handleSubmitReply = useCallback(
+    async (...args: Parameters<typeof submitReply>) => {
+      const targetIssueId = id;
+      const commentId = await submitReply(...args);
+      if (commentId && activeIssueIdRef.current === targetIssueId) {
+        scrollToTimelineBottom(commentId);
+      }
+      return commentId;
+    },
+    [id, submitReply, scrollToTimelineBottom],
+  );
 
   const { data: commentTasks } = useQuery(issueTasksOptions(id));
   const enteringRunIds = useNewRunIds(id, commentTasks);
@@ -1642,6 +1668,8 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
   // this, every WS event (including reactions, edits, AI streaming on an
   // unrelated thread) hands every card a brand-new prop reference and forces
   // every thread subtree to re-render in lockstep.
+  const timelineSort = useTimelineSortStore((s) => s.sort);
+  const setTimelineSort = useTimelineSortStore((s) => s.setSort);
   const prevThreadRepliesRef = useRef<Map<string, TimelineEntry[]>>(new Map());
   const timelineView = useMemo(() => {
     // Group entries: top-level = activities + root comments; replies are
@@ -1737,7 +1765,23 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
     // Unanchored runs keep their enqueue-time slot while working, then use
     // the published reply's time or the run's end time.
     const entryById = new Map(displayTimeline.map((entry) => [entry.id, entry]));
-    const chronological = orderTimelineWithRuns(topLevel, standaloneRuns, entryById);
+    const sortSlotByEntryId =
+      timelineSort === "latest_reply"
+        ? new Map<string, TimelineSortSlot>(
+            topLevel
+              .filter((e) => e.type === "comment")
+              .map((root) => [
+                root.id,
+                threadLatestActivityAt(root, threadReplies.get(root.id) ?? EMPTY_REPLIES),
+              ]),
+          )
+        : undefined;
+    const chronological = orderTimelineWithRuns(
+      topLevel,
+      standaloneRuns,
+      entryById,
+      sortSlotByEntryId,
+    );
     const coalesced: (TimelineEntry | CommentRun)[] = [];
     for (const entry of chronological) {
       if ("task" in entry) {
@@ -1780,7 +1824,7 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
     }
 
     return { threadReplies, groups, reachableCommentIds, orphanedCommentIds };
-  }, [displayTimeline, standaloneRuns]);
+  }, [displayTimeline, standaloneRuns, timelineSort]);
 
   // Flat array consumed by <Virtuoso>. Recomputed when timelineView.groups
   // changes (timeline events) or expandedResolved flips (user toggles a
@@ -3206,8 +3250,8 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
           onExpand={() => toggleResolvedExpand(reply.id, true)} /> : <AgentRunComment run={item.run} entering={enteringRunIds.has(item.run.task.id)} standalone
           commentProps={reply ? {
             issueId: id, entry: reply, replies: timelineView.threadReplies.get(reply.id) ?? EMPTY_REPLIES,
-            currentUserId: user?.id, canModerate: canModerateComments, onReply: submitReply,
-            onReplyAccepted: scrollToTimelineBottom, onEdit: editComment, onDelete: deleteComment,
+            currentUserId: user?.id, canModerate: canModerateComments, onReply: handleSubmitReply,
+            onEdit: editComment, onDelete: deleteComment,
             onToggleReaction: handleToggleReaction, onCreateSubIssue: openCommentSubIssue,
             onResolveToggle: handleResolveToggle,
             onCopyLink: actions.copyCommentLink, onJumpToComment: jumpToComment,
@@ -3241,8 +3285,7 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
             replies={timelineView.threadReplies.get(item.id) ?? EMPTY_REPLIES}
             currentUserId={user?.id}
             canModerate={canModerateComments}
-            onReply={submitReply}
-            onReplyAccepted={scrollToTimelineBottom}
+            onReply={handleSubmitReply}
             onEdit={editComment}
             onDelete={deleteComment}
             onToggleReaction={handleToggleReaction}
@@ -3835,6 +3878,41 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <h2 className="text-title-sm font-semibold">{t(($) => $.detail.activity_section)}</h2>
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    aria-label={t(($) => $.detail.timeline_sort_label)}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-caption text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                    <span>
+                      {timelineSort === "latest_reply"
+                        ? t(($) => $.detail.timeline_sort_latest_reply)
+                        : t(($) => $.detail.timeline_sort_created)}
+                    </span>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start">
+                    <DropdownMenuItem onClick={() => setTimelineSort("latest_reply")}>
+                      <Check
+                        className={cn(
+                          "h-3.5 w-3.5",
+                          timelineSort === "latest_reply" ? "opacity-100" : "opacity-0",
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span>{t(($) => $.detail.timeline_sort_latest_reply)}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => setTimelineSort("created")}>
+                      <Check
+                        className={cn(
+                          "h-3.5 w-3.5",
+                          timelineSort === "created" ? "opacity-100" : "opacity-0",
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span>{t(($) => $.detail.timeline_sort_created)}</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
               <div className="flex items-center gap-2">
                 {/* A delegated subscription is one the user never opted into

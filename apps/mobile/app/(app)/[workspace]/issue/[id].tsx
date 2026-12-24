@@ -10,7 +10,7 @@
  * Stack.Screen with title "Issue". We override that here once the data
  * lands so the navigation bar shows `MUL-123` (Linear-style).
  */
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   ActionSheetIOS,
   ActivityIndicator,
@@ -88,6 +88,9 @@ export default function IssueDetail() {
       useReplyTargetStore.getState().clear();
     };
   }, []);
+
+  const [postedCommentId, setPostedCommentId] = useState<string | null>(null);
+  const clearPostedCommentId = useCallback(() => setPostedCommentId(null), []);
 
   const onRefresh = useCallback(async () => {
     await Promise.all([
@@ -221,8 +224,14 @@ export default function IssueDetail() {
             onRefresh={onRefresh}
             highlightCommentId={highlight}
             highlightNonce={h}
+            postedCommentId={postedCommentId}
+            onPostedCommentHandled={clearPostedCommentId}
+            onCommentAccepted={setPostedCommentId}
           />
-          <InlineCommentComposer issueId={id} />
+          <InlineCommentComposer
+            issueId={id}
+            onCommentAccepted={setPostedCommentId}
+          />
         </View>
       )}
     </View>

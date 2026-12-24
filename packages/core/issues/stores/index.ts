@@ -27,6 +27,7 @@ export {
   selectExpandedResolved,
 } from "./resolved-expand-store";
 export { useCommentComposerStore, type RunningAgentReply } from "./comment-composer-store";
+export { useTimelineSortStore } from "./timeline-sort-store";
 export { useCommentDraftStore, type CommentDraftKey } from "./comment-draft-store";
 export {
   myIssuesViewStore,

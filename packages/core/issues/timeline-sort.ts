@@ -1,4 +1,12 @@
 import type { TimelineEntry } from "@multica/core/types";
+import { isDeletedComment } from "./comment-deletion";
+
+export type TimelineThreadSort = "latest_reply" | "created";
+
+export interface TimelineSortSlot {
+  created_at: string;
+  id: string;
+}
 
 /**
  * Stable-ascending sort for flat TimelineEntry[] caches.
@@ -19,4 +27,27 @@ export function sortTimelineEntriesAsc(entries: TimelineEntry[]): TimelineEntry[
     return a.id < b.id ? -1 : 1;
   });
   return entries;
+}
+
+/**
+ * Sort slot for a top-level comment thread in "latest reply at bottom" mode:
+ * the greatest `(created_at, id)` across the root comment and its non-deleted
+ * replies. Edits (`updated_at`), reactions, and thread resolution (`resolved_at`)
+ * deliberately do not bump the thread.
+ */
+export function threadLatestActivityAt(
+  root: TimelineEntry,
+  replies: readonly TimelineEntry[],
+): TimelineSortSlot {
+  let best: TimelineSortSlot = { created_at: root.created_at, id: root.id };
+  for (const reply of replies) {
+    if (isDeletedComment(reply)) continue;
+    if (
+      reply.created_at > best.created_at ||
+      (reply.created_at === best.created_at && reply.id > best.id)
+    ) {
+      best = { created_at: reply.created_at, id: reply.id };
+    }
+  }
+  return best;
 }

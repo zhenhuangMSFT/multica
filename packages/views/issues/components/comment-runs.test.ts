@@ -447,6 +447,26 @@ describe("orderTimelineWithRuns", () => {
     expect(order([comment("ccc-comment", { created_at: same }), reply], [placed]))
       .toEqual(["zzz-task", "ccc-comment"]);
   });
+
+  it("orders comment threads and run-rooted threads by sortSlotByEntryId when provided", () => {
+    const run = task("agent-run", { status: "completed", created_at: "2026-09-07T09:00:00Z", completed_at: "2026-09-07T09:05:00Z" });
+    const runRoot = comment("run-root", { actor_type: "agent", source_task_id: run.id, created_at: "2026-09-07T09:05:00Z" });
+    const older = comment("older", { created_at: "2026-09-07T10:00:00Z" });
+    const newer = comment("newer", { created_at: "2026-09-07T11:00:00Z" });
+    const entryById = new Map([runRoot, older, newer].map((e) => [e.id, e]));
+    const slots = new Map([
+      [older.id, { created_at: "2026-09-07T12:00:00Z", id: "older-reply" }],
+      [runRoot.id, { created_at: "2026-09-07T13:00:00Z", id: "run-reply" }],
+    ]);
+    const ordered = orderTimelineWithRuns(
+      [runRoot, older, newer],
+      [{ task: run, commentId: runRoot.id, hasReply: true }],
+      entryById,
+      slots,
+    );
+    expect(ordered.map((item) => ("task" in item ? item.task.id : item.id)))
+      .toEqual(["newer", "older", "agent-run"]);
+  });
 });
 
 describe("orderThreadWithRuns", () => {

@@ -29,8 +29,17 @@ import { IssueReactionRow } from "./issue-reaction-row";
 import { ActivityRow } from "./activity-row";
 import { CommentCard } from "./comment-card";
 import { useLastViewedStore } from "@/data/stores/last-viewed-store";
-import { coalesceTimeline } from "@/lib/timeline-coalesce";
-import { buildTimelineRows, type TimelineRow } from "@/lib/timeline-thread";
+import { useTimelineSortStore } from "@/data/stores/timeline-sort-store";
+import { threadLatestActivityAt } from "@multica/core/issues/timeline-sort";
+import { coalesceTimelineRows } from "@/lib/timeline-coalesce";
+import {
+  buildTimelineRows,
+  collectSettledTimelineEntryIds,
+  findTimelineJumpTargetIndex,
+  findTimelineRowIndexByCommentId,
+  reconcileUnreadTimelineIds,
+  type TimelineRow,
+} from "@/lib/timeline-thread";
 import { ImageSequenceProvider } from "@/lib/markdown/image-sequence";
 import { issueAttachmentsOptions } from "@/data/queries/issues";
 import { useWorkspaceStore } from "@/data/workspace-store";
@@ -54,6 +63,13 @@ interface Props {
    *  `highlightCommentId` but a fresh nonce, which re-triggers the
    *  scroll-and-flash effect (without this, identical props short-circuit). */
   highlightNonce?: string;
+  /** Locally accepted comment/reply id to scroll into view (in `latest_reply`
+   *  mode, replying to an older thread moves its row to the bottom). */
+  postedCommentId?: string | null;
+  onPostedCommentHandled?: () => void;
+  /** Called when an inline Retry inside CommentCard succeeds so it follows
+   *  the same local-acceptance + scroll-follow path as the composer. */
+  onCommentAccepted?: (commentId: string) => void;
 }
 
 /** How long the flash stays "claimed" before we let a new highlight take
@@ -81,22 +97,33 @@ export function TimelineList({
   onRefresh,
   highlightCommentId,
   highlightNonce,
+  postedCommentId,
+  onPostedCommentHandled,
+  onCommentAccepted,
 }: Props) {
   // Top-level selection subscription gates the outer "tap-outside-to-dismiss"
   // Pressable below. When null, the Pressable stays disabled and every tap
   // passes through to comment cards / chip rows / reactions normally.
+  const { t } = useT("issues");
+  const { colorScheme } = useColorScheme();
   const selectingId = useCommentSelectStore((s) => s.selectingId);
+  const timelineSort = useTimelineSortStore((s) => s.sort);
+  const toggleTimelineSort = useTimelineSortStore((s) => s.toggleSort);
 
-  // Server already returns ASC oldest-first. Pipeline:
-  //   1. coalesceTimeline → merge consecutive identical activities
-  //   2. buildTimelineRows → reorder so replies sit adjacent to their parent
-  //      and tag each reply with `replyTo` for the card to render the
-  //      "↪ Replying to" header + thread-line border. This is the mobile
-  //      flat-list interpretation of web's recursive reply tree.
+  useEffect(() => {
+    useTimelineSortStore.getState().hydrate();
+  }, []);
+
+  // Server already returns ASC oldest-first. Pipeline (matches web order):
+  //   1. buildTimelineRows → bundle replies into their root row and order
+  //      threads according to the user's sort preference (default: latest
+  //      non-deleted reply at bottom).
+  //   2. coalesceTimelineRows → merge consecutive identical activities AFTER
+  //      ordering bundled rows so counts match web in both sort modes.
   const data = useMemo<TimelineRow[]>(() => {
     if (!entries) return [];
-    return buildTimelineRows(coalesceTimeline(entries));
-  }, [entries]);
+    return coalesceTimelineRows(buildTimelineRows(entries, timelineSort));
+  }, [entries, timelineSort]);
 
   // Every image on this screen, in render order: the description first, then
   // each comment row with its replies (MUL-5752). Tapping any of them opens
@@ -146,9 +173,15 @@ export function TimelineList({
     if (!snapshot) return null;
     // First entry strictly newer than the snapshot anchors the divider;
     // divider draws ABOVE this row. If everything is older, no divider.
-    const found = data.find((r) => r.entry.created_at > snapshot);
+    const found = data.find((r) => {
+      const ts =
+        timelineSort === "latest_reply" && r.entry.type === "comment"
+          ? threadLatestActivityAt(r.entry, r.replies).created_at
+          : r.entry.created_at;
+      return ts > snapshot;
+    });
     return found ? found.entry.id : null;
-  }, [data]);
+  }, [data, timelineSort]);
   const dividerScrolledPastRef = useRef(false);
 
   useEffect(() => {
@@ -164,24 +197,57 @@ export function TimelineList({
   }, [highlightCommentId, highlightNonce, data.length]);
 
   // ── New-comment-while-reading chip ────────────────────────────────────
-  // After landing, if WS appends new entries while the user is NOT at the
-  // bottom, surface a floating "↓ N new" chip instead of silently shifting
-  // content below the viewport. Tapping the chip scrolls to bottom and
-  // clears the counter; reaching the bottom by hand also clears it.
-  const [newCount, setNewCount] = useState(0);
+  // Track settled, visible source entry IDs BEFORE grouping/coalescing so
+  // toggling sort order never fabricates "new" items, and empty initial loads
+  // still arm the baseline. Retaining unread IDs lets the jump chip target
+  // the containing row even in `created` mode where replies stay above the
+  // bottom row.
+  const [unreadIds, setUnreadIds] = useState<string[]>([]);
+  const newCount = unreadIds.length;
   const isAtBottomRef = useRef(true);
-  const lastDataLenRef = useRef(0);
+  const seenIdsRef = useRef<Set<string> | null>(null);
+  const localAcceptedIdsRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
-    const grew = data.length > lastDataLenRef.current;
-    const diff = data.length - lastDataLenRef.current;
-    lastDataLenRef.current = data.length;
-    if (!grew) return;
-    // `isAtBottomRef` defaults to `true` so the initial 0→N load is treated
-    // as "user is already at the bottom" and the chip stays silent until a
-    // later WS append arrives while the user is scrolled up.
-    if (isAtBottomRef.current) return;
-    setNewCount((prev) => prev + diff);
-  }, [data.length]);
+    if (!postedCommentId) return;
+    localAcceptedIdsRef.current.add(postedCommentId);
+    // Reconcile local WS echo that arrived before POST resolved, including
+    // non-final rows (e.g. replying to an older thread in `created` mode).
+    setUnreadIds((prev) =>
+      prev.includes(postedCommentId)
+        ? prev.filter((id) => id !== postedCommentId)
+        : prev,
+    );
+  }, [postedCommentId]);
+
+  useEffect(() => {
+    seenIdsRef.current = null;
+    localAcceptedIdsRef.current.clear();
+    setUnreadIds([]);
+  }, [issue.id]);
+
+  useEffect(() => {
+    if (entries === undefined) return;
+    const nextIds = collectSettledTimelineEntryIds(entries);
+    if (seenIdsRef.current === null) {
+      seenIdsRef.current = nextIds;
+      return;
+    }
+    const prevSeen = seenIdsRef.current;
+    seenIdsRef.current = nextIds;
+    if (isAtBottomRef.current) {
+      setUnreadIds((prev) => (prev.length > 0 ? [] : prev));
+      return;
+    }
+    setUnreadIds((prev) =>
+      reconcileUnreadTimelineIds(
+        prev,
+        nextIds,
+        prevSeen,
+        localAcceptedIdsRef.current,
+      ),
+    );
+  }, [entries]);
 
   const handleScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -192,17 +258,12 @@ export function TimelineList({
       isAtBottomRef.current = distFromBottom < AT_BOTTOM_SLACK_PX;
       // Reaching the bottom clears the unread-new chip — same iMessage /
       // chat-app semantic: "I've caught up".
-      if (!wasAtBottom && isAtBottomRef.current && newCount > 0) {
-        setNewCount(0);
+      if (!wasAtBottom && isAtBottomRef.current && unreadIds.length > 0) {
+        setUnreadIds([]);
       }
     },
-    [newCount],
+    [unreadIds.length],
   );
-
-  const onJumpToNew = useCallback(() => {
-    listRef.current?.scrollToEnd({ animated: true });
-    setNewCount(0);
-  }, []);
 
   // ── Inject divider as a sentinel row before its anchor entry ──────────
   // FlatList wants a flat data[] and a stable key per row. Rather than
@@ -226,6 +287,42 @@ export function TimelineList({
     };
     return [...data.slice(0, anchorIdx), divider, ...data.slice(anchorIdx)];
   }, [data, dividerAnchorId]);
+
+  const onJumpToNew = useCallback(() => {
+    const index = findTimelineJumpTargetIndex(dataWithDivider, unreadIds);
+    if (index < 0 || index === dataWithDivider.length - 1) {
+      listRef.current?.scrollToEnd({ animated: true });
+    } else {
+      listRef.current?.scrollToIndex({
+        index,
+        animated: true,
+        viewPosition: 1,
+      });
+    }
+    setUnreadIds([]);
+  }, [dataWithDivider, unreadIds]);
+
+  // Follow locally accepted comments/replies to their containing row (which
+  // moves to the bottom in `latest_reply` mode).
+  useEffect(() => {
+    if (!postedCommentId) return;
+    const index = findTimelineRowIndexByCommentId(
+      dataWithDivider,
+      postedCommentId,
+    );
+    if (index < 0) return;
+    if (index === dataWithDivider.length - 1) {
+      listRef.current?.scrollToEnd({ animated: true });
+      setUnreadIds([]);
+    } else {
+      listRef.current?.scrollToIndex({
+        index,
+        animated: true,
+        viewPosition: 1,
+      });
+    }
+    onPostedCommentHandled?.();
+  }, [postedCommentId, dataWithDivider, onPostedCommentHandled]);
 
   // Mark "scrolled past" once the divider row leaves the viewport — used
   // by the unmount effect below to decide whether to bump last-viewed.
@@ -295,10 +392,28 @@ export function TimelineList({
       <IssueHeaderCard issue={issue} />
       <IssueDescription issueId={issue.id} description={issue.description} />
       <IssueReactionRow issue={issue} />
-      <View className="px-4 pt-4 pb-2 border-t border-border">
+      <View className="px-4 pt-4 pb-2 border-t border-border flex-row items-center justify-between">
         <Text className="text-xs uppercase tracking-wider text-muted-foreground font-medium">
-          Activity
+          {t("detail.activity")}
         </Text>
+        <Pressable
+          onPress={toggleTimelineSort}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={t("detail.timeline_sort_label")}
+          className="flex-row items-center gap-1 py-0.5 px-1.5 rounded active:opacity-70"
+        >
+          <Ionicons
+            name="swap-vertical-outline"
+            size={13}
+            color={THEME[colorScheme].mutedForeground}
+          />
+          <Text className="text-xs text-muted-foreground">
+            {timelineSort === "latest_reply"
+              ? t("detail.timeline_sort_latest_reply")
+              : t("detail.timeline_sort_created")}
+          </Text>
+        </Pressable>
       </View>
       {timelineLoading && (!entries || entries.length === 0) ? (
         <View className="py-6 items-center">
@@ -385,6 +500,7 @@ export function TimelineList({
               issueId={issue.id}
               issueIdentifier={issue.identifier}
               highlightedCommentId={highlightedId}
+              onCommentAccepted={onCommentAccepted}
             />
           ) : (
             <ActivityRow entry={item.entry} />

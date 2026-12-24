@@ -21,38 +21,86 @@
  * Returns a new array; the input is not mutated.
  */
 import type { TimelineEntry } from "@multica/core/types";
+import type { TimelineRow } from "@/lib/timeline-thread";
 
 const COALESCE_MS = 2 * 60 * 1000;
-const NO_TIME_LIMIT_ACTIONS = new Set(["task_completed", "task_failed"]);
-const NEVER_COALESCE_ACTIONS = new Set(["squad_leader_evaluated"]);
+const NO_TIME_LIMIT_ACTIONS = new Set([
+  "task_completed",
+  "task_failed",
+  "wakeup_checkin",
+]);
+// Duplicate marks name a different issue on every row; wakeup lifecycle and
+// squad evaluation events carry distinct audit details. Matches web's
+// packages/views/issues/components/issue-detail.tsx.
+const NEVER_COALESCE_ACTIONS = new Set([
+  "squad_leader_evaluated",
+  "wakeup_created",
+  "wakeup_triggered",
+  "wakeup_timed_out",
+  "wakeup_paused",
+  "duplicate_marked",
+  "duplicate_unmarked",
+  "duplicate_added",
+  "duplicate_removed",
+]);
+
+function canCoalesceActivities(
+  prev: TimelineEntry | undefined,
+  entry: TimelineEntry,
+): prev is TimelineEntry {
+  return (
+    entry.type === "activity" &&
+    !NEVER_COALESCE_ACTIONS.has(entry.action ?? "") &&
+    prev?.type === "activity" &&
+    prev.action === entry.action &&
+    prev.actor_type === entry.actor_type &&
+    prev.actor_id === entry.actor_id &&
+    (NO_TIME_LIMIT_ACTIONS.has(entry.action ?? "") ||
+      Math.abs(
+        new Date(entry.created_at).getTime() -
+          new Date(prev.created_at).getTime(),
+      ) <= COALESCE_MS)
+  );
+}
 
 export function coalesceTimeline(
   entries: TimelineEntry[],
 ): TimelineEntry[] {
   const out: TimelineEntry[] = [];
   for (const entry of entries) {
-    if (entry.type === "activity") {
-      const prev = out[out.length - 1];
-      if (
-        !NEVER_COALESCE_ACTIONS.has(entry.action ?? "") &&
-        prev?.type === "activity" &&
-        prev.action === entry.action &&
-        prev.actor_type === entry.actor_type &&
-        prev.actor_id === entry.actor_id &&
-        (NO_TIME_LIMIT_ACTIONS.has(entry.action ?? "") ||
-          Math.abs(
-            new Date(entry.created_at).getTime() -
-              new Date(prev.created_at).getTime(),
-          ) <= COALESCE_MS)
-      ) {
-        out[out.length - 1] = {
-          ...entry,
-          coalesced_count: (prev.coalesced_count ?? 1) + 1,
-        };
-        continue;
-      }
+    const prev = out[out.length - 1];
+    if (canCoalesceActivities(prev, entry)) {
+      out[out.length - 1] = {
+        ...entry,
+        coalesced_count: (prev.coalesced_count ?? 1) + 1,
+      };
+      continue;
     }
     out.push(entry);
+  }
+  return out;
+}
+
+/**
+ * Coalesces adjacent activity rows AFTER bundled threads have been ordered
+ * (matching web's `issue-detail.tsx` order: sort threads first, then coalesce
+ * consecutive identical activities).
+ */
+export function coalesceTimelineRows(rows: TimelineRow[]): TimelineRow[] {
+  const out: TimelineRow[] = [];
+  for (const row of rows) {
+    const prev = out[out.length - 1];
+    if (prev && canCoalesceActivities(prev.entry, row.entry)) {
+      out[out.length - 1] = {
+        entry: {
+          ...row.entry,
+          coalesced_count: (prev.entry.coalesced_count ?? 1) + 1,
+        },
+        replies: [],
+      };
+      continue;
+    }
+    out.push(row);
   }
   return out;
 }

@@ -1,4 +1,5 @@
 import type { AgentTask, TimelineEntry } from "@multica/core/types";
+import type { TimelineSortSlot } from "@multica/core/issues/timeline-sort";
 import { isDeletedComment } from "@multica/core/issues/comment-deletion";
 import { commentSupplementReceipts } from "@multica/core/issues/run-steering";
 
@@ -225,9 +226,16 @@ function publishedReply(run: CommentRun, entryById: ReadonlyMap<string, Timeline
   return run.hasReply && run.commentId ? entryById.get(run.commentId) : undefined;
 }
 
-function runSortTime(run: CommentRun, entryById: ReadonlyMap<string, TimelineEntry>): number {
+function runSortTime(
+  run: CommentRun,
+  entryById: ReadonlyMap<string, TimelineEntry>,
+  sortSlotByEntryId?: ReadonlyMap<string, TimelineSortSlot>,
+): number {
   const reply = publishedReply(run, entryById);
-  if (reply) return Date.parse(reply.created_at);
+  if (reply) {
+    const slot = sortSlotByEntryId?.get(reply.id) ?? reply;
+    return Date.parse(slot.created_at);
+  }
   if (isActiveCommentRun(run.task)) return Date.parse(run.task.created_at);
   return Date.parse(run.task.completed_at ?? run.task.created_at);
 }
@@ -243,18 +251,28 @@ export function orderTimelineWithRuns(
   entries: readonly TimelineEntry[],
   runs: readonly CommentRun[],
   entryById: ReadonlyMap<string, TimelineEntry>,
+  sortSlotByEntryId?: ReadonlyMap<string, TimelineSortSlot>,
 ): (TimelineEntry | CommentRun)[] {
   const slotted = new Set(runs.filter((run) => run.hasReply).map((run) => run.commentId));
-  const sortTime = (item: TimelineEntry | CommentRun): number =>
-    "task" in item ? runSortTime(item, entryById) : Date.parse(item.created_at);
+  const sortTime = (item: TimelineEntry | CommentRun): number => {
+    if ("task" in item) return runSortTime(item, entryById, sortSlotByEntryId);
+    const slot = sortSlotByEntryId?.get(item.id) ?? item;
+    return Date.parse(slot.created_at);
+  };
   // Ties are ordinary, not exotic: the API serializes timestamps to whole
   // seconds (util.TimestampToString), so a reply and the comment next to it
   // routinely share one. Break them on the row that OWNS the slot — the reply
   // for a run that published one, never the task behind it — so equal
   // timestamps keep the server's `created_at ASC, id ASC` order, the same
   // invariant sortTimelineEntriesAsc holds for the flat cache.
-  const slotRow = (item: TimelineEntry | CommentRun): { created_at: string; id: string } =>
-    "task" in item ? publishedReply(item, entryById) ?? item.task : item;
+  const slotRow = (item: TimelineEntry | CommentRun): { created_at: string; id: string } => {
+    if ("task" in item) {
+      const reply = publishedReply(item, entryById);
+      if (reply) return sortSlotByEntryId?.get(reply.id) ?? reply;
+      return item.task;
+    }
+    return sortSlotByEntryId?.get(item.id) ?? item;
+  };
   return [...entries.filter((entry) => !slotted.has(entry.id)), ...runs].sort((a, b) => {
     const left = sortTime(a), right = sortTime(b);
     if (left !== right) return left < right ? -1 : 1;

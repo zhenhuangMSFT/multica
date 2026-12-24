@@ -167,6 +167,42 @@ export function discardFailedComment(
 }
 
 /**
+ * Retry a failed optimistic comment: remove the stale failed row first, then
+ * await `mutateAsync` so forwarding the server-issued ID survives the old
+ * keyed CommentBody unmounting before the POST resolves (TanStack Query v5
+ * skips per-call `mutate(..., { onSuccess })` callbacks once unmounted).
+ * Rejections are caught here because `useCreateComment`'s `onError` already
+ * records the new failed entry for inline retry UI.
+ */
+export async function retryFailedComment(
+  qc: ReturnType<typeof useQueryClient>,
+  wsId: string,
+  issueId: string,
+  optimisticId: string,
+  failed: CreateCommentVars,
+  mutateAsync: (
+    vars: CreateCommentVars,
+  ) => Promise<{ id?: string } | undefined>,
+  onCommentAccepted?: (commentId: string) => void,
+): Promise<string | null> {
+  discardFailedComment(qc, wsId, issueId, optimisticId);
+  try {
+    const created = await mutateAsync({
+      content: failed.content,
+      parentId: failed.parentId,
+      attachmentIds: failed.attachmentIds,
+    });
+    if (created?.id) {
+      onCommentAccepted?.(created.id);
+      return created.id;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Toggle a reaction on a comment. Cache target is the timeline infinite
  * query — comment reactions ride on `TimelineEntry.reactions[]` inside each
  * page.entries, so no separate query is involved.
