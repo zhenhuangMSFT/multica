@@ -51,6 +51,7 @@
     "help_decide_no_agents": "이 워크스페이스에 이 결정을 검토할 수 있는 다른 활성 에이전트가 없습니다.",
     "help_decide_pending": "{{agent}}의 독립 검토를 기다리는 중입니다.",
     "help_decide_queued": "검토 요청을 보냈습니다. 검토 에이전트가 대기열에 추가되었습니다.",
+    "help_decide_blocked": "{{agent}}에게 검토를 요청할 수 없습니다. 다른 활성 에이전트를 선택하거나 직접 답변하세요.",
     "help_decide_disagreed": "에이전트 의견이 다릅니다 — 직접 판단이 필요합니다",
     "help_decide_reviewed": "두 번째 의견이 도착했습니다 — 직접 선택이 필요합니다",
     "help_decide_reviewer_position": "검토자 ({{agent}})",

@@ -43,6 +43,7 @@ type DecisionResponse struct {
 	RespondedAt       string                  `json:"responded_at"`
 	ClosedBy          string                  `json:"closed_by,omitempty"`
 	SourceCommentID   string                  `json:"source_comment_id,omitempty"`
+	ReviewID          string                  `json:"review_id,omitempty"`
 	ReviewState       string                  `json:"review_state,omitempty"`
 	ReviewerAgentID   string                  `json:"reviewer_agent_id,omitempty"`
 	ReviewerChoice    string                  `json:"reviewer_choice,omitempty"`
@@ -86,7 +87,7 @@ func decisionFromMetadata(issueID, identifier, title string, metadata map[string
 		ClosedBy: text("closed_by"), SourceCommentID: text("source_comment_id"),
 		Context: text("context"), Recommendation: text("recommendation"),
 		RecommendedChoice: text("recommended_choice"), Consequences: text("consequences"),
-		ReviewState: text("review_state"), ReviewerAgentID: text("reviewer_agent_id"),
+		ReviewID: text("review_id"), ReviewState: text("review_state"), ReviewerAgentID: text("reviewer_agent_id"),
 		ReviewerChoice: text("reviewer_choice"), ReviewerNote: text("reviewer_note"),
 		ReviewedAt: text("reviewed_at"),
 	}
@@ -259,7 +260,8 @@ func (h *Handler) CreateIssueDecision(w http.ResponseWriter, r *http.Request) {
 	if recommendedChoice != "" || current.RecommendedChoice != "" {
 		fields["decision.recommended_choice"] = recommendedChoice
 	}
-	if current.ReviewState != "" || current.ReviewerAgentID != "" || current.ReviewerChoice != "" || current.ReviewerNote != "" || current.ReviewedAt != "" {
+	if current.ReviewID != "" || current.ReviewState != "" || current.ReviewerAgentID != "" || current.ReviewerChoice != "" || current.ReviewerNote != "" || current.ReviewedAt != "" {
+		fields["decision.review_id"] = ""
 		fields["decision.review_state"] = ""
 		fields["decision.reviewer_agent_id"] = ""
 		fields["decision.reviewer_choice"] = ""
@@ -687,6 +689,15 @@ func truncateBytesUTF8(s string, maxBytes int) string {
 	return s[:n] + ellipsis
 }
 
+func reviewerDispatchAccepted(outcomes []CommentTriggerOutcome, reviewerID string) bool {
+	for _, outcome := range outcomes {
+		if outcome.TargetType == "agent" && outcome.TargetID == reviewerID {
+			return outcome.Status == DispatchQueued || outcome.Status == DispatchCoalesced || outcome.Status == DispatchDeferred
+		}
+	}
+	return false
+}
+
 // RequestDecisionHelp lets the human decision owner pull in another active
 // workspace agent to independently review a pending decision.
 func (h *Handler) RequestDecisionHelp(w http.ResponseWriter, r *http.Request) {
@@ -754,7 +765,9 @@ func (h *Handler) RequestDecisionHelp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "reviewer agent must be an active agent in this workspace")
 		return
 	}
+	reviewID := randomID()
 	patch, err := json.Marshal(map[string]string{
+		"decision.review_id":         reviewID,
 		"decision.review_state":      "pending",
 		"decision.reviewer_agent_id": reviewerID,
 		"decision.reviewer_choice":   "",
@@ -766,16 +779,8 @@ func (h *Handler) RequestDecisionHelp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var reviewComment db.Comment
-	updated, err := wakeupWrite(h, r, func(q *db.Queries) (db.RespondToIssueDecisionRow, error) {
-		freshIssue, err := q.GetIssue(r.Context(), issue.ID)
-		if err != nil {
-			return db.RespondToIssueDecisionRow{}, err
-		}
-		fresh := decisionFromMetadata(uuidToString(issue.ID), "", issue.Title, parseIssueMetadata(freshIssue.Metadata))
-		if fresh.ReviewState == "pending" {
-			return db.RespondToIssueDecisionRow{}, pgx.ErrNoRows
-		}
-		updated, err := q.RespondToIssueDecision(r.Context(), db.RespondToIssueDecisionParams{
+	updated, err := wakeupWrite(h, r, func(q *db.Queries) (db.StartIssueDecisionReviewRow, error) {
+		updated, err := q.StartIssueDecisionReview(r.Context(), db.StartIssueDecisionReviewParams{
 			ID: issue.ID, WorkspaceID: issue.WorkspaceID, OwnerID: userID, DecisionID: req.DecisionID, Patch: patch,
 		})
 		if err != nil {
@@ -803,28 +808,56 @@ func (h *Handler) RequestDecisionHelp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	metadata := parseIssueMetadata(updated.Metadata)
+	revision := updated.Revision
 	h.publish(protocol.EventIssueMetadataChanged, uuidToString(issue.WorkspaceID), "member", userID, map[string]any{
-		"issue_id": uuidToString(issue.ID), "metadata": metadata, "issue_revision": updated.Revision,
+		"issue_id": uuidToString(issue.ID), "metadata": metadata, "issue_revision": revision,
 	})
 	h.publish(protocol.EventCommentCreated, uuidToString(issue.WorkspaceID), "member", userID, map[string]any{
 		"comment": commentToResponse(reviewComment, nil, nil), "issue_title": issue.Title,
 		"issue_assignee_type": textToPtr(issue.AssigneeType), "issue_assignee_id": uuidToPtr(issue.AssigneeID),
 		"issue_status":   issue.Status,
-		"issue_revision": updated.Revision,
+		"issue_revision": revision,
 	})
+	outcomes := h.triggerTasksForComment(r.Context(), issue, reviewComment, nil, "member", userID, userID, nil, nil)
+	if !reviewerDispatchAccepted(outcomes, reviewerID) {
+		failPatch, marshalErr := json.Marshal(map[string]string{
+			"decision.review_state": "failed",
+		})
+		if marshalErr == nil {
+			failedRow, failErr := wakeupWrite(h, r, func(q *db.Queries) (db.FailIssueDecisionReviewRow, error) {
+				return q.FailIssueDecisionReview(r.Context(), db.FailIssueDecisionReviewParams{
+					ID:          issue.ID,
+					WorkspaceID: issue.WorkspaceID,
+					DecisionID:  req.DecisionID,
+					ReviewID:    reviewID,
+					Patch:       failPatch,
+				})
+			})
+			if failErr == nil {
+				metadata = parseIssueMetadata(failedRow.Metadata)
+				revision = failedRow.Revision
+				h.publish(protocol.EventIssueMetadataChanged, uuidToString(issue.WorkspaceID), "member", userID, map[string]any{
+					"issue_id": uuidToString(issue.ID), "metadata": metadata, "issue_revision": revision,
+				})
+			} else if !errors.Is(failErr, pgx.ErrNoRows) {
+				slog.Warn("failed to mark blocked decision review as failed", append(logger.RequestAttrs(r), "error", failErr)...)
+			}
+		}
+	}
 	resp := decisionFromMetadata(uuidToString(issue.ID), "", issue.Title, metadata)
-	resp.TriggerOutcomes = h.triggerTasksForComment(r.Context(), issue, reviewComment, nil, "member", userID, userID, nil, nil)
+	resp.TriggerOutcomes = outcomes
 	writeJSON(w, http.StatusOK, resp)
 }
 
 // SubmitDecisionReview records the designated reviewer agent's independent
-// verdict. If it matches the requesting agent's recommendation, the decision
-// auto-resolves by delegated consensus and resumes the requesting agent;
-// otherwise it stays pending for the human owner with both positions visible.
+// verdict. If it matches a distinct requesting agent's explicit recommendation,
+// the decision auto-resolves by delegated consensus and resumes the requesting
+// agent; otherwise it stays pending for the human owner with both positions visible.
 func (h *Handler) SubmitDecisionReview(w http.ResponseWriter, r *http.Request) {
 	r = h.withWakeupActor(r)
 	var req struct {
 		DecisionID string `json:"decision_id"`
+		ReviewID   string `json:"review_id"`
 		Choice     string `json:"choice"`
 		Reasoning  string `json:"reasoning"`
 	}
@@ -832,8 +865,14 @@ func (h *Handler) SubmitDecisionReview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	req.DecisionID = strings.TrimSpace(req.DecisionID)
+	req.ReviewID = strings.TrimSpace(req.ReviewID)
 	req.Choice = strings.TrimSpace(req.Choice)
 	req.Reasoning = strings.TrimSpace(req.Reasoning)
+	if req.DecisionID == "" || req.ReviewID == "" {
+		writeError(w, http.StatusBadRequest, "decision_id and review_id are required")
+		return
+	}
 	if req.Reasoning == "" || len(req.Reasoning) > 2000 {
 		writeError(w, http.StatusBadRequest, "reasoning is required (max 2000 bytes)")
 		return
@@ -848,7 +887,7 @@ func (h *Handler) SubmitDecisionReview(w http.ResponseWriter, r *http.Request) {
 	}
 	actorType, actorID := h.resolveActor(r, userID, uuidToString(issue.WorkspaceID))
 	current := decisionFromMetadata(uuidToString(issue.ID), "", issue.Title, parseIssueMetadata(issue.Metadata))
-	if current.ID == "" || current.State != "pending" || current.ReviewState != "pending" || (req.DecisionID != "" && current.ID != req.DecisionID) {
+	if current.ID == "" || current.ID != req.DecisionID || current.State != "pending" || current.ReviewState != "pending" || current.ReviewID != req.ReviewID {
 		writeError(w, http.StatusConflict, "no matching pending decision review; refresh before retrying")
 		return
 	}
@@ -864,8 +903,12 @@ func (h *Handler) SubmitDecisionReview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	recommended := protocol.ResolveRecommendedChoice(current.Kind, current.Options, current.RecommendedChoice, current.Recommendation)
-	agreed := recommended != "" && strings.EqualFold(recommended, req.Choice)
+	distinctAgentRequester := strings.HasPrefix(current.RequestedBy, "agent:") && current.RequestedBy != "agent:"+actorID
+	recommended := ""
+	if distinctAgentRequester {
+		recommended = protocol.ResolveRecommendedChoice(current.Kind, current.Options, current.RecommendedChoice, current.Recommendation)
+	}
+	agreed := distinctAgentRequester && recommended != "" && strings.EqualFold(recommended, req.Choice)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 
 	var fields map[string]string
@@ -884,7 +927,7 @@ func (h *Handler) SubmitDecisionReview(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		reviewState := "reviewed"
-		if recommended != "" {
+		if distinctAgentRequester && recommended != "" {
 			reviewState = "disagreed"
 		}
 		fields = map[string]string{
@@ -901,16 +944,13 @@ func (h *Handler) SubmitDecisionReview(w http.ResponseWriter, r *http.Request) {
 	}
 	var comment db.Comment
 	updated, err := wakeupWrite(h, r, func(q *db.Queries) (db.Issue, error) {
-		freshIssue, err := q.GetIssue(r.Context(), issue.ID)
-		if err != nil {
-			return db.Issue{}, err
-		}
-		fresh := decisionFromMetadata(uuidToString(issue.ID), "", issue.Title, parseIssueMetadata(freshIssue.Metadata))
-		if fresh.State != "pending" || fresh.ReviewState != "pending" || fresh.ReviewerAgentID != actorID || fresh.ID != current.ID {
-			return db.Issue{}, pgx.ErrNoRows
-		}
-		updated, err := q.CloseIssueDecision(r.Context(), db.CloseIssueDecisionParams{
-			ID: issue.ID, WorkspaceID: issue.WorkspaceID, DecisionID: current.ID, Patch: patch,
+		updated, err := q.CompleteIssueDecisionReview(r.Context(), db.CompleteIssueDecisionReviewParams{
+			ID:              issue.ID,
+			WorkspaceID:     issue.WorkspaceID,
+			DecisionID:      req.DecisionID,
+			ReviewerAgentID: actorID,
+			ReviewID:        req.ReviewID,
+			Patch:           patch,
 		})
 		if err != nil {
 			return updated, err

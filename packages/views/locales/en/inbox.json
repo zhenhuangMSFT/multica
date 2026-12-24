@@ -51,6 +51,7 @@
     "help_decide_no_agents": "No other active agents are available in this workspace to review this decision.",
     "help_decide_pending": "Waiting for independent review from {{agent}}.",
     "help_decide_queued": "Review request sent. The reviewer agent has been queued.",
+    "help_decide_blocked": "Could not dispatch {{agent}} for review. Pick another active agent or answer directly.",
     "help_decide_disagreed": "Agents disagreed — your tradeoff is needed",
     "help_decide_reviewed": "Second opinion received — your choice is needed",
     "help_decide_reviewer_position": "Reviewer ({{agent}})",

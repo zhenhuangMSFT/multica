@@ -51,6 +51,7 @@
     "help_decide_no_agents": "当前工作区没有其他可用的活跃智能体参与评审。",
     "help_decide_pending": "正在等待 {{agent}} 给出独立评审意见。",
     "help_decide_queued": "已发送评审请求，评审智能体已入队。",
+    "help_decide_blocked": "无法派发 {{agent}} 进行评审。请选择其他活跃智能体，或直接作出决定。",
     "help_decide_disagreed": "智能体意见分歧 — 需要你最终权衡",
     "help_decide_reviewed": "已收到第二意见 — 请做出最终选择",
     "help_decide_reviewer_position": "评审智能体（{{agent}}）",

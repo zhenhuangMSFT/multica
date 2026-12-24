@@ -68,60 +68,16 @@ func NormalizeDecisionRecommendedChoice(kind string, options []string, choice st
 	}
 }
 
-func hasTokenBoundary(s string, prefixLen int) bool {
-	if len(s) == prefixLen {
-		return true
-	}
-	switch s[prefixLen] {
-	case ' ', '\t', '\r', '\n', ':', '-', '.', ',', '(', ';':
-		return true
-	}
-	// Handle UTF-8 em-dash (—) or en-dash (–)
-	rest := s[prefixLen:]
-	return strings.HasPrefix(rest, "—") || strings.HasPrefix(rest, "–")
-}
-
 // ResolveRecommendedChoice returns the canonical recommended choice for
-// deterministic consensus comparison, or "" if no unambiguous choice exists.
+// deterministic consensus comparison, or "" if no explicit unambiguous choice
+// exists. Free-form prose with commentary stays advisory to avoid false
+// consensus (e.g. "Go is unsafe; choose no-go" must never match "go").
 func ResolveRecommendedChoice(kind string, options []string, recommendedChoice, recommendation string) string {
 	if normalized, err := NormalizeDecisionRecommendedChoice(kind, options, recommendedChoice); err == nil && normalized != "" {
 		return normalized
 	}
-	rec := strings.TrimSpace(recommendation)
-	if rec == "" {
-		return ""
+	if normalized, err := NormalizeDecisionRecommendedChoice(kind, options, recommendation); err == nil && normalized != "" {
+		return normalized
 	}
-	switch kind {
-	case "go_nogo":
-		lower := strings.ToLower(rec)
-		for _, prefix := range []string{"no_go", "no-go", "no go"} {
-			if strings.HasPrefix(lower, prefix) && hasTokenBoundary(lower, len(prefix)) {
-				return "no_go"
-			}
-		}
-		if strings.HasPrefix(lower, "go") && hasTokenBoundary(lower, len("go")) {
-			return "go"
-		}
-		return ""
-	case "choice":
-		for _, option := range options {
-			if strings.EqualFold(rec, option) {
-				return option
-			}
-		}
-		lowerRec := strings.ToLower(rec)
-		matched := ""
-		for _, option := range options {
-			lowerOpt := strings.ToLower(option)
-			if strings.HasPrefix(lowerRec, lowerOpt) && hasTokenBoundary(lowerRec, len(lowerOpt)) {
-				if matched != "" {
-					return ""
-				}
-				matched = option
-			}
-		}
-		return matched
-	default:
-		return ""
-	}
+	return ""
 }

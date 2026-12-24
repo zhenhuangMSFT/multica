@@ -163,6 +163,35 @@ func quoteDecisionText(raw string) string {
 	return "> " + strings.ReplaceAll(raw, "\n", "\n> ")
 }
 
+func formatDecisionChoiceValue(kind, value string) string {
+	if kind == "go_nogo" {
+		if value == "go" {
+			return "Go"
+		}
+		if value == "no_go" {
+			return "No-go"
+		}
+	}
+	return value
+}
+
+func writeDecisionRecommendation(b *strings.Builder, kind, recommendedChoice, recommendation string) {
+	choice := formatDecisionChoiceValue(kind, recommendedChoice)
+	if choice == "" && recommendation == "" {
+		return
+	}
+	b.WriteString("\n\n**Requesting agent's recommendation:**\n\n")
+	if choice != "" {
+		b.WriteString(quoteDecisionText(choice))
+		if recommendation != "" && !strings.EqualFold(strings.TrimSpace(recommendation), choice) && !strings.EqualFold(strings.TrimSpace(recommendation), recommendedChoice) {
+			b.WriteString("\n\n")
+			b.WriteString(quoteDecisionText(recommendation))
+		}
+		return
+	}
+	b.WriteString(quoteDecisionText(recommendation))
+}
+
 // FormatDecisionHelpRequestComment renders the system comment that dispatches
 // an independent reviewer agent when the decision owner clicks "Help me decide".
 func FormatDecisionHelpRequestComment(issueID string, metadata map[string]any, reviewerAgentID, ownerNote string) string {
@@ -184,10 +213,7 @@ func FormatDecisionHelpRequestComment(issueID string, metadata map[string]any, r
 			b.WriteString(strings.ReplaceAll(opt, "mention://", "mention&#58;//"))
 		}
 	}
-	if rec := text("recommendation"); rec != "" {
-		b.WriteString("\n\n**Requesting agent's recommendation:**\n\n")
-		b.WriteString(quoteDecisionText(rec))
-	}
+	writeDecisionRecommendation(&b, text("kind"), text("recommended_choice"), text("recommendation"))
 	if ownerNote != "" {
 		b.WriteString("\n\n**Owner note:**\n\n")
 		b.WriteString(quoteDecisionText(ownerNote))
@@ -196,8 +222,10 @@ func FormatDecisionHelpRequestComment(issueID string, metadata map[string]any, r
 	b.WriteString(issueID)
 	b.WriteString(" --decision-id ")
 	b.WriteString(text("id"))
+	b.WriteString(" --review-id ")
+	b.WriteString(text("review_id"))
 	b.WriteString(" --choice \"<your-choice>\" --reasoning \"<concise-reasoning>\"\n```\n\n")
-	b.WriteString("If your choice matches the requesting agent's recommendation, the decision will auto-resolve and resume the requesting agent. If it differs, it will return to the owner with both positions to trade off.")
+	b.WriteString("If your choice matches the requesting agent's explicit recommendation, the decision will auto-resolve and resume the requesting agent. If it differs, it will return to the owner with both positions to trade off.")
 	return b.String()
 }
 
@@ -209,14 +237,7 @@ func FormatDecisionDisagreementComment(metadata map[string]any, reviewerAgentID 
 		value, _ := metadata["decision."+key].(string)
 		return value
 	}
-	choice := text("reviewer_choice")
-	if text("kind") == "go_nogo" {
-		if choice == "go" {
-			choice = "Go"
-		} else if choice == "no_go" {
-			choice = "No-go"
-		}
-	}
+	choice := formatDecisionChoiceValue(text("kind"), text("reviewer_choice"))
 	var b strings.Builder
 	if text("review_state") == "disagreed" {
 		b.WriteString("## Decision review: agents disagreed\n\n")
@@ -224,10 +245,7 @@ func FormatDecisionDisagreementComment(metadata map[string]any, reviewerAgentID 
 		b.WriteString("## Decision review completed\n\n")
 	}
 	b.WriteString(quoteDecisionText(text("question")))
-	if rec := text("recommendation"); rec != "" {
-		b.WriteString("\n\n**Requesting agent's recommendation:**\n\n")
-		b.WriteString(quoteDecisionText(rec))
-	}
+	writeDecisionRecommendation(&b, text("kind"), text("recommended_choice"), text("recommendation"))
 	b.WriteString("\n\n**Reviewer agent (`")
 	b.WriteString(reviewerAgentID)
 	b.WriteString("`) choice:**\n\n")

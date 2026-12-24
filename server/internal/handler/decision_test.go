@@ -800,7 +800,7 @@ func TestDecisionHelpDecideConsensusAutoResolvesAndResumesRequester(t *testing.T
 		"reviewer_agent_id": reviewer,
 		"note":              "Verify rollout blast radius",
 	})).Want(http.StatusOK).JSON(&helpResp)
-	if helpResp.ReviewState != "pending" || helpResp.ReviewerAgentID != reviewer {
+	if helpResp.ReviewState != "pending" || helpResp.ReviewerAgentID != reviewer || helpResp.ReviewID == "" {
 		t.Fatalf("unexpected help response: %+v", helpResp)
 	}
 	if got := countQueuedCommentTriggerTasks(t, issueID, reviewer); got != 1 {
@@ -810,6 +810,7 @@ func TestDecisionHelpDecideConsensusAutoResolvesAndResumesRequester(t *testing.T
 	// Reviewer agent independently agrees on "Partners".
 	reviewReq := decisionRequest(http.MethodPost, issueID, "/review", map[string]string{
 		"decision_id": created.ID,
+		"review_id":   helpResp.ReviewID,
 		"choice":      "Partners",
 		"reasoning":   "Telemetry confirms Partners cohort is safe.",
 	})
@@ -837,48 +838,258 @@ func TestDecisionHelpDecideDisagreementReturnsToOwner(t *testing.T) {
 	reviewer := createHandlerTestAgent(t, "Disagree Reviewer", nil)
 	issueID := createCommentTriggerPreviewIssue(t, "Help me decide disagreement", "agent", requester)
 
-	createReq := decisionRequest(http.MethodPost, issueID, "", map[string]string{
-		"owner_id":       testUserID,
-		"question":       "Ship to staging?",
-		"kind":           "go_nogo",
-		"recommendation": "Go — tests are green.",
+	createReq := decisionRequest(http.MethodPost, issueID, "", map[string]any{
+		"owner_id":           testUserID,
+		"question":           "Which audience?",
+		"kind":               "choice",
+		"options":            []string{"Internal", "Partners"},
+		"recommended_choice": "Partners",
 	})
 	createReq.Header.Set("X-Actor-Source", "task_token")
 	createReq.Header.Set("X-Agent-ID", requester)
 	var created DecisionResponse
 	testutil.Call(t, testHandler.CreateIssueDecision, createReq).Want(http.StatusCreated).JSON(&created)
 
+	var helpResp DecisionResponse
 	testutil.Call(t, testHandler.RequestDecisionHelp, decisionRequest(http.MethodPost, issueID, "/help-decide", map[string]string{
 		"decision_id":       created.ID,
 		"reviewer_agent_id": reviewer,
-	})).Want(http.StatusOK)
+	})).Want(http.StatusOK).JSON(&helpResp)
 
-	// Reviewer agent disagrees ("no_go") -> stays pending for owner tradeoff, does NOT resume requester.
+	// Reviewer agent disagrees ("Internal") -> stays pending for owner tradeoff, does NOT resume requester.
 	reviewReq := decisionRequest(http.MethodPost, issueID, "/review", map[string]string{
 		"decision_id": created.ID,
-		"choice":      "no_go",
+		"review_id":   helpResp.ReviewID,
+		"choice":      "Internal",
 		"reasoning":   "Migration rollback is untested.",
 	})
 	reviewReq.Header.Set("X-Actor-Source", "task_token")
 	reviewReq.Header.Set("X-Agent-ID", reviewer)
 	var disagreed DecisionResponse
 	testutil.Call(t, testHandler.SubmitDecisionReview, reviewReq).Want(http.StatusOK).JSON(&disagreed)
-	if disagreed.State != "pending" || disagreed.ReviewState != "disagreed" || disagreed.ReviewerChoice != "no_go" || disagreed.ReviewerNote != "Migration rollback is untested." {
+	if disagreed.State != "pending" || disagreed.ReviewState != "disagreed" || disagreed.ReviewerChoice != "Internal" || disagreed.ReviewerNote != "Migration rollback is untested." {
 		t.Fatalf("unexpected disagreement response: %+v", disagreed)
 	}
 	if got := countQueuedCommentTriggerTasks(t, issueID, requester); got != 0 {
 		t.Fatalf("disagreement must not resume requesting agent, got %d tasks", got)
+	}
+	// Disagreement comment must surface canonical recommended_choice even when recommendation prose is empty.
+	var disagreementComment string
+	if err := testPool.QueryRow(t.Context(),
+		`SELECT content FROM comment WHERE issue_id = $1 AND type = 'system' ORDER BY created_at DESC LIMIT 1`,
+		issueID,
+	).Scan(&disagreementComment); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(disagreementComment, "Requesting agent's recommendation") || !strings.Contains(disagreementComment, "> Partners") {
+		t.Fatalf("disagreement comment missing canonical recommended_choice: %s", disagreementComment)
 	}
 
 	// Owner can still make the final decision afterwards.
 	var final DecisionResponse
 	testutil.Call(t, testHandler.RespondToIssueDecision, decisionRequest(http.MethodPost, issueID, "/respond", map[string]string{
 		"decision_id": created.ID,
-		"answer":      "no_go",
+		"answer":      "Internal",
 		"note":        "Siding with reviewer until rollback is verified.",
 	})).Want(http.StatusOK).JSON(&final)
-	if final.State != "answered" || final.Answer != "no_go" {
+	if final.State != "answered" || final.Answer != "Internal" {
 		t.Fatalf("expected owner to resolve after disagreement, got %+v", final)
+	}
+}
+
+func TestDecisionHelpDecideFalseAgreementStaysAdvisory(t *testing.T) {
+	requester := createHandlerTestAgent(t, "Advisory Requester", nil)
+	reviewer := createHandlerTestAgent(t, "Advisory Reviewer", nil)
+
+	// Case 1: Ambiguous prose ("Go is unsafe; choose no-go") must never auto-resolve when reviewer picks "go".
+	issue1 := createCommentTriggerPreviewIssue(t, "Ambiguous prose advisory", "agent", requester)
+	createProse := decisionRequest(http.MethodPost, issue1, "", map[string]string{
+		"owner_id":       testUserID,
+		"question":       "Ship now?",
+		"kind":           "go_nogo",
+		"recommendation": "Go is unsafe; choose no-go",
+	})
+	createProse.Header.Set("X-Actor-Source", "task_token")
+	createProse.Header.Set("X-Agent-ID", requester)
+	var d1 DecisionResponse
+	testutil.Call(t, testHandler.CreateIssueDecision, createProse).Want(http.StatusCreated).JSON(&d1)
+
+	var h1 DecisionResponse
+	testutil.Call(t, testHandler.RequestDecisionHelp, decisionRequest(http.MethodPost, issue1, "/help-decide", map[string]string{
+		"decision_id": d1.ID, "reviewer_agent_id": reviewer,
+	})).Want(http.StatusOK).JSON(&h1)
+
+	r1 := decisionRequest(http.MethodPost, issue1, "/review", map[string]string{
+		"decision_id": d1.ID, "review_id": h1.ReviewID, "choice": "go", "reasoning": "Looks ready.",
+	})
+	r1.Header.Set("X-Actor-Source", "task_token")
+	r1.Header.Set("X-Agent-ID", reviewer)
+	var out1 DecisionResponse
+	testutil.Call(t, testHandler.SubmitDecisionReview, r1).Want(http.StatusOK).JSON(&out1)
+	if out1.State != "pending" || out1.ReviewState != "reviewed" || out1.Answer != "" {
+		t.Fatalf("ambiguous prose must stay pending/reviewed, got %+v", out1)
+	}
+	if got := countQueuedCommentTriggerTasks(t, issue1, requester); got != 0 {
+		t.Fatalf("ambiguous prose must not resume requester, got %d tasks", got)
+	}
+
+	// Case 2: Member-created decision with explicit recommended_choice must stay advisory (no second agent).
+	issue2 := dbfx.Issue(t, "Member request advisory")
+	var d2 DecisionResponse
+	testutil.Call(t, testHandler.CreateIssueDecision, decisionRequest(http.MethodPost, issue2, "", map[string]any{
+		"owner_id":           testUserID,
+		"question":           "Which audience?",
+		"kind":               "choice",
+		"options":            []string{"Internal", "Partners"},
+		"recommended_choice": "Partners",
+	})).Want(http.StatusCreated).JSON(&d2)
+
+	var h2 DecisionResponse
+	testutil.Call(t, testHandler.RequestDecisionHelp, decisionRequest(http.MethodPost, issue2, "/help-decide", map[string]string{
+		"decision_id": d2.ID, "reviewer_agent_id": reviewer,
+	})).Want(http.StatusOK).JSON(&h2)
+
+	r2 := decisionRequest(http.MethodPost, issue2, "/review", map[string]string{
+		"decision_id": d2.ID, "review_id": h2.ReviewID, "choice": "Partners", "reasoning": "Agree with Partners.",
+	})
+	r2.Header.Set("X-Actor-Source", "task_token")
+	r2.Header.Set("X-Agent-ID", reviewer)
+	var out2 DecisionResponse
+	testutil.Call(t, testHandler.SubmitDecisionReview, r2).Want(http.StatusOK).JSON(&out2)
+	if out2.State != "pending" || out2.ReviewState != "reviewed" || out2.Answer != "" {
+		t.Fatalf("member-originated decision must stay pending/reviewed, got %+v", out2)
+	}
+}
+
+func TestDecisionHelpDecideConcurrentAndStaleVerdicts(t *testing.T) {
+	requester := createHandlerTestAgent(t, "Race Requester", nil)
+	reviewerA := createHandlerTestAgent(t, "Race Reviewer A", nil)
+	reviewerB := createHandlerTestAgent(t, "Race Reviewer B", nil)
+	issueID := createCommentTriggerPreviewIssue(t, "Concurrent help-decide", "agent", requester)
+
+	createReq := decisionRequest(http.MethodPost, issueID, "", map[string]any{
+		"owner_id":           testUserID,
+		"question":           "Proceed?",
+		"kind":               "go_nogo",
+		"recommended_choice": "go",
+	})
+	createReq.Header.Set("X-Actor-Source", "task_token")
+	createReq.Header.Set("X-Agent-ID", requester)
+	var created DecisionResponse
+	testutil.Call(t, testHandler.CreateIssueDecision, createReq).Want(http.StatusCreated).JSON(&created)
+
+	// Competing help-decide requests: only one may succeed atomically.
+	type helpRes struct {
+		status int
+		resp   DecisionResponse
+	}
+	ch := make(chan helpRes, 2)
+	for _, agentID := range []string{reviewerA, reviewerB} {
+		go func(rev string) {
+			rec := testutil.Call(t, testHandler.RequestDecisionHelp, decisionRequest(http.MethodPost, issueID, "/help-decide", map[string]string{
+				"decision_id": created.ID, "reviewer_agent_id": rev,
+			}))
+			var out DecisionResponse
+			if rec.Code == http.StatusOK {
+				rec.JSON(&out)
+			}
+			ch <- helpRes{status: rec.Code, resp: out}
+		}(agentID)
+	}
+	res1, res2 := <-ch, <-ch
+	var winner DecisionResponse
+	okCount, conflictCount := 0, 0
+	for _, res := range []helpRes{res1, res2} {
+		if res.status == http.StatusOK {
+			okCount++
+			winner = res.resp
+		} else if res.status == http.StatusConflict {
+			conflictCount++
+		}
+	}
+	if okCount != 1 || conflictCount != 1 {
+		t.Fatalf("expected 1 OK and 1 Conflict from competing help-decide, got %d OK and %d Conflict", okCount, conflictCount)
+	}
+
+	// Omitted decision_id or review_id must be rejected with 400.
+	missingIDs := decisionRequest(http.MethodPost, issueID, "/review", map[string]string{
+		"choice": "no_go", "reasoning": "Missing IDs",
+	})
+	missingIDs.Header.Set("X-Actor-Source", "task_token")
+	missingIDs.Header.Set("X-Agent-ID", winner.ReviewerAgentID)
+	testutil.Call(t, testHandler.SubmitDecisionReview, missingIDs).Want(http.StatusBadRequest)
+
+	// Winner submits disagreement verdict.
+	v1 := decisionRequest(http.MethodPost, issueID, "/review", map[string]string{
+		"decision_id": created.ID, "review_id": winner.ReviewID, "choice": "no_go", "reasoning": "Needs soak test.",
+	})
+	v1.Header.Set("X-Actor-Source", "task_token")
+	v1.Header.Set("X-Agent-ID", winner.ReviewerAgentID)
+	testutil.Call(t, testHandler.SubmitDecisionReview, v1).Want(http.StatusOK)
+
+	// Delayed retry with same review_id must conflict and not overwrite disagreement.
+	retry := decisionRequest(http.MethodPost, issueID, "/review", map[string]string{
+		"decision_id": created.ID, "review_id": winner.ReviewID, "choice": "go", "reasoning": "Delayed retry.",
+	})
+	retry.Header.Set("X-Actor-Source", "task_token")
+	retry.Header.Set("X-Agent-ID", winner.ReviewerAgentID)
+	testutil.Call(t, testHandler.SubmitDecisionReview, retry).Want(http.StatusConflict)
+
+	// Owner starts a second review attempt; stale review_id from attempt 1 must still conflict.
+	otherReviewer := reviewerB
+	if winner.ReviewerAgentID == reviewerB {
+		otherReviewer = reviewerA
+	}
+	var secondAttempt DecisionResponse
+	testutil.Call(t, testHandler.RequestDecisionHelp, decisionRequest(http.MethodPost, issueID, "/help-decide", map[string]string{
+		"decision_id": created.ID, "reviewer_agent_id": otherReviewer,
+	})).Want(http.StatusOK).JSON(&secondAttempt)
+	if secondAttempt.ReviewID == "" || secondAttempt.ReviewID == winner.ReviewID {
+		t.Fatalf("expected distinct review_id for second attempt, got %q vs %q", secondAttempt.ReviewID, winner.ReviewID)
+	}
+	staleAttempt := decisionRequest(http.MethodPost, issueID, "/review", map[string]string{
+		"decision_id": created.ID, "review_id": winner.ReviewID, "choice": "go", "reasoning": "Stale attempt.",
+	})
+	staleAttempt.Header.Set("X-Actor-Source", "task_token")
+	staleAttempt.Header.Set("X-Agent-ID", otherReviewer)
+	testutil.Call(t, testHandler.SubmitDecisionReview, staleAttempt).Want(http.StatusConflict)
+}
+
+func TestDecisionHelpDecideBlockedDispatchAllowsReselection(t *testing.T) {
+	requester := createHandlerTestAgent(t, "Dispatch Requester", nil)
+	unboundReviewer := dbfx.Agent(t, "Unbound Reviewer", "")
+	boundReviewer := createHandlerTestAgent(t, "Bound Reviewer", nil)
+	issueID := createCommentTriggerPreviewIssue(t, "Blocked reviewer dispatch", "agent", requester)
+
+	createReq := decisionRequest(http.MethodPost, issueID, "", map[string]string{
+		"owner_id": testUserID,
+		"question": "Proceed?",
+		"kind":     "go_nogo",
+	})
+	createReq.Header.Set("X-Actor-Source", "task_token")
+	createReq.Header.Set("X-Agent-ID", requester)
+	var created DecisionResponse
+	testutil.Call(t, testHandler.CreateIssueDecision, createReq).Want(http.StatusCreated).JSON(&created)
+
+	// Selecting an unbound reviewer must report blocked outcome and mark review_state=failed so owner can reselect.
+	var blockedResp DecisionResponse
+	testutil.Call(t, testHandler.RequestDecisionHelp, decisionRequest(http.MethodPost, issueID, "/help-decide", map[string]string{
+		"decision_id": created.ID, "reviewer_agent_id": unboundReviewer,
+	})).Want(http.StatusOK).JSON(&blockedResp)
+	if blockedResp.ReviewState != "failed" {
+		t.Fatalf("expected review_state=failed on blocked dispatch, got %+v", blockedResp)
+	}
+	if len(blockedResp.TriggerOutcomes) == 0 || blockedResp.TriggerOutcomes[0].Status != DispatchBlocked {
+		t.Fatalf("expected blocked trigger outcome, got %+v", blockedResp.TriggerOutcomes)
+	}
+
+	// Owner can immediately reselect a bound reviewer without conflict.
+	var retryResp DecisionResponse
+	testutil.Call(t, testHandler.RequestDecisionHelp, decisionRequest(http.MethodPost, issueID, "/help-decide", map[string]string{
+		"decision_id": created.ID, "reviewer_agent_id": boundReviewer,
+	})).Want(http.StatusOK).JSON(&retryResp)
+	if retryResp.ReviewState != "pending" || retryResp.ReviewerAgentID != boundReviewer {
+		t.Fatalf("expected reselection to succeed, got %+v", retryResp)
 	}
 }
 
@@ -912,21 +1123,22 @@ func TestDecisionHelpDecideAuthorizationAndValidation(t *testing.T) {
 	})).Want(http.StatusBadRequest)
 
 	// Valid request succeeds, duplicate request conflicts.
+	var helpResp DecisionResponse
 	testutil.Call(t, testHandler.RequestDecisionHelp, decisionRequest(http.MethodPost, issueID, "/help-decide", map[string]string{
 		"decision_id": created.ID, "reviewer_agent_id": reviewer,
-	})).Want(http.StatusOK)
+	})).Want(http.StatusOK).JSON(&helpResp)
 	testutil.Call(t, testHandler.RequestDecisionHelp, decisionRequest(http.MethodPost, issueID, "/help-decide", map[string]string{
 		"decision_id": created.ID, "reviewer_agent_id": bystander,
 	})).Want(http.StatusConflict)
 
 	// Bystander agent and human owner cannot submit the reviewer's verdict.
 	bystanderReview := decisionRequest(http.MethodPost, issueID, "/review", map[string]string{
-		"decision_id": created.ID, "choice": "go", "reasoning": "Looks fine",
+		"decision_id": created.ID, "review_id": helpResp.ReviewID, "choice": "go", "reasoning": "Looks fine",
 	})
 	bystanderReview.Header.Set("X-Actor-Source", "task_token")
 	bystanderReview.Header.Set("X-Agent-ID", bystander)
 	testutil.Call(t, testHandler.SubmitDecisionReview, bystanderReview).Want(http.StatusForbidden)
 	testutil.Call(t, testHandler.SubmitDecisionReview, decisionRequest(http.MethodPost, issueID, "/review", map[string]string{
-		"decision_id": created.ID, "choice": "go", "reasoning": "Owner cannot impersonate reviewer",
+		"decision_id": created.ID, "review_id": helpResp.ReviewID, "choice": "go", "reasoning": "Owner cannot impersonate reviewer",
 	})).Want(http.StatusForbidden)
 }

@@ -51,6 +51,7 @@
     "help_decide_no_agents": "Aucun autre agent actif n'est disponible dans cet espace pour examiner cette décision.",
     "help_decide_pending": "En attente de l'avis indépendant de {{agent}}.",
     "help_decide_queued": "Demande d'avis envoyée. L'agent relecteur a été mis en file d'attente.",
+    "help_decide_blocked": "Impossible de déclencher {{agent}} pour l'avis. Choisissez un autre agent actif ou répondez directement.",
     "help_decide_disagreed": "Les agents ne sont pas d'accord — votre arbitrage est requis",
     "help_decide_reviewed": "Second avis reçu — votre choix est requis",
     "help_decide_reviewer_position": "Relecteur ({{agent}})",

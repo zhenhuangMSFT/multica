@@ -50,7 +50,8 @@ func init() {
 	issueDecisionWithdrawCmd.Flags().String("output", "json", "Output format: json or table")
 	issueDecisionReviewCmd.Flags().String("choice", "", "Your independent choice (go/no_go, one of the listed options, or input text)")
 	issueDecisionReviewCmd.Flags().String("reasoning", "", "Concise reasoning for your choice (required, max 2000 bytes)")
-	issueDecisionReviewCmd.Flags().String("decision-id", "", "Optional specific pending decision ID to review")
+	issueDecisionReviewCmd.Flags().String("decision-id", "", "Pending decision ID to review (required)")
+	issueDecisionReviewCmd.Flags().String("review-id", "", "Review attempt ID from the review request comment (required)")
 	issueDecisionReviewCmd.Flags().String("output", "json", "Output format: json or table")
 	issueDecisionCmd.AddCommand(issueDecisionRequestCmd)
 	issueDecisionCmd.AddCommand(issueDecisionWithdrawCmd)
@@ -194,8 +195,17 @@ func runIssueDecisionReview(cmd *cobra.Command, args []string) error {
 	choice, _ := cmd.Flags().GetString("choice")
 	reasoning, _ := cmd.Flags().GetString("reasoning")
 	decisionID, _ := cmd.Flags().GetString("decision-id")
+	reviewID, _ := cmd.Flags().GetString("review-id")
 	choice = strings.TrimSpace(choice)
 	reasoning = strings.TrimSpace(reasoning)
+	decisionID = strings.TrimSpace(decisionID)
+	reviewID = strings.TrimSpace(reviewID)
+	if decisionID == "" {
+		return fmt.Errorf("decision-id is required")
+	}
+	if reviewID == "" {
+		return fmt.Errorf("review-id is required")
+	}
 	if choice == "" || len(choice) > 2000 {
 		return fmt.Errorf("choice is required and must not exceed 2000 bytes")
 	}
@@ -213,18 +223,24 @@ func runIssueDecisionReview(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("resolve issue: %w", err)
 	}
 	body := map[string]any{
-		"choice":    choice,
-		"reasoning": reasoning,
-	}
-	if strings.TrimSpace(decisionID) != "" {
-		body["decision_id"] = strings.TrimSpace(decisionID)
+		"decision_id": decisionID,
+		"review_id":   reviewID,
+		"choice":      choice,
+		"reasoning":   reasoning,
 	}
 	var result struct {
-		ID             string `json:"id"`
-		State          string `json:"state"`
-		ReviewState    string `json:"review_state"`
-		Answer         string `json:"answer,omitempty"`
-		ReviewerChoice string `json:"reviewer_choice,omitempty"`
+		ID              string `json:"id"`
+		State           string `json:"state"`
+		ReviewID        string `json:"review_id,omitempty"`
+		ReviewState     string `json:"review_state"`
+		Answer          string `json:"answer,omitempty"`
+		ReviewerChoice  string `json:"reviewer_choice,omitempty"`
+		TriggerOutcomes []struct {
+			TargetType string `json:"target_type"`
+			TargetID   string `json:"target_id"`
+			Status     string `json:"status"`
+			ReasonCode string `json:"reason_code,omitempty"`
+		} `json:"trigger_outcomes,omitempty"`
 	}
 	if err := client.PostJSON(ctx, "/api/issues/"+ref.ID+"/decision/review", body, &result); err != nil {
 		return fmt.Errorf("submit decision review: %w", err)
@@ -238,6 +254,11 @@ func runIssueDecisionReview(cmd *cobra.Command, args []string) error {
 	}
 	if result.ReviewState == "agreed" && result.State == "answered" {
 		fmt.Fprintf(os.Stdout, "Decision %s resolved by agent consensus on %s (%s).\n", result.ID, ref.ID, result.Answer)
+		for _, outcome := range result.TriggerOutcomes {
+			if outcome.Status != "queued" && outcome.Status != "coalesced" && outcome.Status != "deferred" {
+				fmt.Fprintf(os.Stdout, "Warning: requesting agent continuation outcome is %s (%s).\n", outcome.Status, outcome.ReasonCode)
+			}
+		}
 	} else {
 		fmt.Fprintf(os.Stdout, "Decision %s review recorded (%s) on %s; awaiting owner tradeoff.\n", result.ID, result.ReviewState, ref.ID)
 	}

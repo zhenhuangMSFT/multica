@@ -51,6 +51,7 @@
     "help_decide_no_agents": "このワークスペースにレビュー可能な他のアクティブなエージェントがいません。",
     "help_decide_pending": "{{agent}} からの独立レビューを待っています。",
     "help_decide_queued": "レビュー依頼を送信しました。担当エージェントがキューに登録されました。",
+    "help_decide_blocked": "{{agent}} にレビューを割り当てられませんでした。別のアクティブなエージェントを選ぶか、直接回答してください。",
     "help_decide_disagreed": "エージェント間の意見が分かれました — 最終判断が必要です",
     "help_decide_reviewed": "セカンドオピニオンが届きました — 最終判断が必要です",
     "help_decide_reviewer_position": "レビュー担当 ({{agent}})",

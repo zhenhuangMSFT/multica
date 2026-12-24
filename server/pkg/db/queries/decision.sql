@@ -107,3 +107,38 @@ WHERE id = sqlc.arg('id') AND workspace_id = sqlc.arg('workspace_id')
   AND metadata ->> 'decision.id' = sqlc.arg('decision_id')::text
   AND metadata ->> 'decision.state' = 'pending'
 RETURNING *;
+
+-- name: StartIssueDecisionReview :one
+UPDATE issue SET metadata = metadata || sqlc.arg('patch')::jsonb,
+  revision = revision + 1, updated_at = now(),
+  last_activity_at = GREATEST(COALESCE(last_activity_at, updated_at), now())
+WHERE id = sqlc.arg('id') AND workspace_id = sqlc.arg('workspace_id')
+  AND metadata ->> 'decision.id' = sqlc.arg('decision_id')::text
+  AND metadata ->> 'decision.owner_id' = sqlc.arg('owner_id')::text
+  AND metadata ->> 'decision.state' = 'pending'
+  AND COALESCE(metadata ->> 'decision.review_state', '') <> 'pending'
+  AND (SELECT count(*) FROM jsonb_object_keys(metadata || sqlc.arg('patch')::jsonb)) <= 50
+RETURNING metadata, revision;
+
+-- name: FailIssueDecisionReview :one
+UPDATE issue SET metadata = metadata || sqlc.arg('patch')::jsonb,
+  revision = revision + 1, updated_at = now(),
+  last_activity_at = GREATEST(COALESCE(last_activity_at, updated_at), now())
+WHERE id = sqlc.arg('id') AND workspace_id = sqlc.arg('workspace_id')
+  AND metadata ->> 'decision.id' = sqlc.arg('decision_id')::text
+  AND metadata ->> 'decision.state' = 'pending'
+  AND metadata ->> 'decision.review_state' = 'pending'
+  AND metadata ->> 'decision.review_id' = sqlc.arg('review_id')::text
+RETURNING metadata, revision;
+
+-- name: CompleteIssueDecisionReview :one
+UPDATE issue SET metadata = metadata || sqlc.arg('patch')::jsonb,
+  revision = revision + 1, updated_at = now(),
+  last_activity_at = GREATEST(COALESCE(last_activity_at, updated_at), now())
+WHERE id = sqlc.arg('id') AND workspace_id = sqlc.arg('workspace_id')
+  AND metadata ->> 'decision.id' = sqlc.arg('decision_id')::text
+  AND metadata ->> 'decision.state' = 'pending'
+  AND metadata ->> 'decision.review_state' = 'pending'
+  AND metadata ->> 'decision.reviewer_agent_id' = sqlc.arg('reviewer_agent_id')::text
+  AND metadata ->> 'decision.review_id' = sqlc.arg('review_id')::text
+RETURNING *;

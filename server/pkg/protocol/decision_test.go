@@ -20,17 +20,23 @@ func TestNormalizeDecisionRecommendedChoice(t *testing.T) {
 }
 
 func TestResolveRecommendedChoice(t *testing.T) {
-	if got := ResolveRecommendedChoice("go_nogo", nil, "", "Go — staging checks passed"); got != "go" {
-		t.Fatalf("expected go, got %q", got)
+	if got := ResolveRecommendedChoice("go_nogo", nil, "", "Go is unsafe; choose no-go"); got != "" {
+		t.Fatalf("ambiguous prose must stay advisory, got %q", got)
 	}
-	if got := ResolveRecommendedChoice("go_nogo", nil, "", "No-go until rollback is tested"); got != "no_go" {
-		t.Fatalf("expected no_go, got %q", got)
+	if got := ResolveRecommendedChoice("go_nogo", nil, "", "Go — staging checks passed"); got != "" {
+		t.Fatalf("prose without explicit recommended_choice must stay advisory, got %q", got)
 	}
-	if got := ResolveRecommendedChoice("go_nogo", nil, "", "Going forward later"); got != "" {
-		t.Fatalf("expected empty for non-token boundary, got %q", got)
+	if got := ResolveRecommendedChoice("go_nogo", nil, "", "No-go"); got != "no_go" {
+		t.Fatalf("exact no-go should resolve, got %q", got)
 	}
-	if got := ResolveRecommendedChoice("choice", []string{"Internal", "Partners"}, "", "Partners: lower risk"); got != "Partners" {
-		t.Fatalf("expected Partners, got %q", got)
+	if got := ResolveRecommendedChoice("go_nogo", nil, "go", "Go — staging checks passed"); got != "go" {
+		t.Fatalf("explicit recommended_choice go should resolve, got %q", got)
+	}
+	if got := ResolveRecommendedChoice("choice", []string{"Internal", "Partners"}, "", "Partners: lower risk"); got != "" {
+		t.Fatalf("choice prose without explicit recommended_choice must stay advisory, got %q", got)
+	}
+	if got := ResolveRecommendedChoice("choice", []string{"Internal", "Partners"}, "", "Partners"); got != "Partners" {
+		t.Fatalf("exact choice label should resolve, got %q", got)
 	}
 	if got := ResolveRecommendedChoice("choice", []string{"Internal", "Partners"}, "Internal", "Partners: lower risk"); got != "Internal" {
 		t.Fatalf("explicit recommended_choice should take precedence, got %q", got)
