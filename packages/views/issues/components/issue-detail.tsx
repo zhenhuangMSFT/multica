@@ -17,9 +17,11 @@ import { AppLink, useBackOrReplace } from "../../navigation";
 import { IssueDuplicateBanner, IssueDuplicatesSection, isDuplicateIssue } from "./issue-duplicates";
 import {
   Archive,
+  ArrowUpDown,
   Calendar,
   CalendarClock,
   CalendarDays,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -153,10 +155,15 @@ import {
   useResolvedExpandStore,
   useSubIssuesCollapseStore,
   useSubIssueDisplayStore,
+  useTimelineSortStore,
   SUB_ISSUE_ROW_PROPERTY_KEYS,
   type SubIssueRowProperties,
   type SubIssueRowPropertyKey,
 } from "@multica/core/issues/stores";
+import {
+  threadLatestActivityAt,
+  type TimelineSortSlot,
+} from "@multica/core/issues/timeline-sort";
 import { useIssueSelectionStore } from "@multica/core/issues/stores/selection-store";
 import { BatchActionToolbar } from "./batch-action-toolbar";
 import { useIssueTimeline } from "../hooks/use-issue-timeline";
@@ -1642,6 +1649,8 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
   // this, every WS event (including reactions, edits, AI streaming on an
   // unrelated thread) hands every card a brand-new prop reference and forces
   // every thread subtree to re-render in lockstep.
+  const timelineSort = useTimelineSortStore((s) => s.sort);
+  const setTimelineSort = useTimelineSortStore((s) => s.setSort);
   const prevThreadRepliesRef = useRef<Map<string, TimelineEntry[]>>(new Map());
   const timelineView = useMemo(() => {
     // Group entries: top-level = activities + root comments; replies are
@@ -1737,7 +1746,23 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
     // Unanchored runs keep their enqueue-time slot while working, then use
     // the published reply's time or the run's end time.
     const entryById = new Map(displayTimeline.map((entry) => [entry.id, entry]));
-    const chronological = orderTimelineWithRuns(topLevel, standaloneRuns, entryById);
+    const sortSlotByEntryId =
+      timelineSort === "latest_reply"
+        ? new Map<string, TimelineSortSlot>(
+            topLevel
+              .filter((e) => e.type === "comment")
+              .map((root) => [
+                root.id,
+                threadLatestActivityAt(root, threadReplies.get(root.id) ?? EMPTY_REPLIES),
+              ]),
+          )
+        : undefined;
+    const chronological = orderTimelineWithRuns(
+      topLevel,
+      standaloneRuns,
+      entryById,
+      sortSlotByEntryId,
+    );
     const coalesced: (TimelineEntry | CommentRun)[] = [];
     for (const entry of chronological) {
       if ("task" in entry) {
@@ -1780,7 +1805,7 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
     }
 
     return { threadReplies, groups, reachableCommentIds, orphanedCommentIds };
-  }, [displayTimeline, standaloneRuns]);
+  }, [displayTimeline, standaloneRuns, timelineSort]);
 
   // Flat array consumed by <Virtuoso>. Recomputed when timelineView.groups
   // changes (timeline events) or expandedResolved flips (user toggles a
@@ -3835,6 +3860,41 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <h2 className="text-title-sm font-semibold">{t(($) => $.detail.activity_section)}</h2>
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    aria-label={t(($) => $.detail.timeline_sort_label)}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-caption text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                    <span>
+                      {timelineSort === "latest_reply"
+                        ? t(($) => $.detail.timeline_sort_latest_reply)
+                        : t(($) => $.detail.timeline_sort_created)}
+                    </span>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start">
+                    <DropdownMenuItem onClick={() => setTimelineSort("latest_reply")}>
+                      <Check
+                        className={cn(
+                          "h-3.5 w-3.5",
+                          timelineSort === "latest_reply" ? "opacity-100" : "opacity-0",
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span>{t(($) => $.detail.timeline_sort_latest_reply)}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => setTimelineSort("created")}>
+                      <Check
+                        className={cn(
+                          "h-3.5 w-3.5",
+                          timelineSort === "created" ? "opacity-100" : "opacity-0",
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span>{t(($) => $.detail.timeline_sort_created)}</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
               <div className="flex items-center gap-2">
                 {/* A delegated subscription is one the user never opted into

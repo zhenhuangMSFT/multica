@@ -26,6 +26,11 @@
  * "Counts must agree" parity rule against web.
  */
 import type { TimelineEntry } from "@multica/core/types";
+import {
+  threadLatestActivityAt,
+  type TimelineSortSlot,
+  type TimelineThreadSort,
+} from "@multica/core/issues/timeline-sort";
 
 export interface TimelineRow {
   entry: TimelineEntry;
@@ -36,6 +41,7 @@ export interface TimelineRow {
 
 export function buildTimelineRows(
   entries: TimelineEntry[],
+  sort: TimelineThreadSort = "latest_reply",
 ): TimelineRow[] {
   const commentIds = new Set<string>();
   for (const e of entries) {
@@ -79,9 +85,27 @@ export function buildTimelineRows(
     return out;
   }
 
-  return topLevel.map((entry) => ({
+  const rows: TimelineRow[] = topLevel.map((entry) => ({
     entry,
     replies:
       entry.type === "comment" ? collectDescendants(entry.id) : [],
   }));
+
+  if (sort !== "latest_reply") {
+    return rows;
+  }
+
+  const slotFor = (row: TimelineRow): TimelineSortSlot =>
+    row.entry.type === "comment"
+      ? threadLatestActivityAt(row.entry, row.replies)
+      : { created_at: row.entry.created_at, id: row.entry.id };
+
+  return rows.sort((a, b) => {
+    const left = slotFor(a);
+    const right = slotFor(b);
+    if (left.created_at !== right.created_at) {
+      return left.created_at < right.created_at ? -1 : 1;
+    }
+    return left.id.localeCompare(right.id);
+  });
 }

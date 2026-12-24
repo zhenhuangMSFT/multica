@@ -8,7 +8,7 @@ import { issueStatusKeys } from "@multica/core/issue-statuses";
 import { I18nProvider } from "@multica/core/i18n/react";
 import { toast } from "sonner";
 import { useResolvedExpandStore } from "@multica/core/issues/stores/resolved-expand-store";
-import { useCommentCollapseStore } from "@multica/core/issues/stores";
+import { useCommentCollapseStore, useTimelineSortStore } from "@multica/core/issues/stores";
 import {
   DEFAULT_SUB_ISSUE_ROW_PROPERTIES,
   useSubIssueDisplayStore,
@@ -390,6 +390,14 @@ vi.mock("@multica/core/issues/stores", async () => ({
     },
   ),
   selectRecentIssues: () => () => [],
+  // Reactive in-memory stand-in for timeline thread sort preference.
+  useTimelineSortStore: (await vi.importActual<typeof import("zustand")>("zustand")).create<{
+    sort: "latest_reply" | "created";
+    setSort: (sort: "latest_reply" | "created") => void;
+  }>()((set) => ({
+    sort: "latest_reply",
+    setSort: (sort) => set({ sort }),
+  })),
   // Reactive in-memory stand-in: a quick-jump to a reply reopens a thread the
   // reader collapsed, so the card has to re-render when `toggle` runs.
   useCommentCollapseStore: (await vi.importActual<typeof import("zustand")>("zustand")).create<{
@@ -514,6 +522,7 @@ beforeEach(() => {
   // useState); reset so one test's expansions can't leak into the next.
   useResolvedExpandStore.setState({ expandedByIssue: {} });
   useCommentCollapseStore.setState({ collapsedByIssue: {} });
+  useTimelineSortStore.setState({ sort: "latest_reply" });
 });
 
 // Mock modals
@@ -1798,6 +1807,114 @@ describe("IssueDetail (shared)", () => {
     });
 
     expect(screen.getByText("I can help with this")).toBeInTheDocument();
+  });
+
+  it("sorts threads by latest non-deleted reply at bottom by default and toggles to created order", async () => {
+    mockApiObj.listTimeline.mockResolvedValue([
+      {
+        type: "comment",
+        id: "thread-old",
+        actor_type: "member",
+        actor_id: "user-1",
+        content: "Older thread root",
+        parent_id: null,
+        created_at: "2026-01-01T10:00:00Z",
+        updated_at: "2026-01-01T10:00:00Z",
+        comment_type: "comment",
+        reactions: [],
+        attachments: [],
+      },
+      {
+        type: "comment",
+        id: "thread-new",
+        actor_type: "member",
+        actor_id: "user-1",
+        content: "Newer thread root",
+        parent_id: null,
+        created_at: "2026-01-01T11:00:00Z",
+        updated_at: "2026-01-01T11:00:00Z",
+        comment_type: "comment",
+        reactions: [],
+        attachments: [],
+      },
+      {
+        type: "comment",
+        id: "reply-latest",
+        actor_type: "agent",
+        actor_id: "agent-1",
+        content: "Fresh reply on older thread",
+        parent_id: "thread-old",
+        created_at: "2026-01-01T12:00:00Z",
+        updated_at: "2026-01-01T12:00:00Z",
+        comment_type: "comment",
+        reactions: [],
+        attachments: [],
+      },
+    ]);
+
+    renderIssueDetail();
+
+    await screen.findByText("Fresh reply on older thread");
+
+    const expectOrder = (firstText: string, secondText: string) => {
+      const first = screen.getByText(firstText);
+      const second = screen.getByText(secondText);
+      expect(
+        Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+    };
+
+    // Default: Latest reply at bottom -> thread-old moves below thread-new.
+    expectOrder("Newer thread root", "Older thread root");
+
+    // Switch to Created via the Activity sort toggle -> thread-old returns above thread-new.
+    fireEvent.click(screen.getByRole("button", { name: "Sort activity threads" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Created" }));
+
+    await waitFor(() => {
+      expectOrder("Older thread root", "Newer thread root");
+    });
+  });
+
+  it("does not bump an older thread on edits or resolution in latest_reply mode", async () => {
+    mockApiObj.listTimeline.mockResolvedValue([
+      {
+        type: "comment",
+        id: "thread-edited",
+        actor_type: "member",
+        actor_id: "user-1",
+        content: "Edited older thread",
+        parent_id: null,
+        created_at: "2026-01-01T10:00:00Z",
+        updated_at: "2026-01-01T15:00:00Z",
+        resolved_at: null,
+        comment_type: "comment",
+        reactions: [],
+        attachments: [],
+      },
+      {
+        type: "comment",
+        id: "thread-newer",
+        actor_type: "member",
+        actor_id: "user-1",
+        content: "Untouched newer thread",
+        parent_id: null,
+        created_at: "2026-01-01T11:00:00Z",
+        updated_at: "2026-01-01T11:00:00Z",
+        comment_type: "comment",
+        reactions: [],
+        attachments: [],
+      },
+    ]);
+
+    renderIssueDetail();
+
+    await screen.findByText("Edited older thread");
+    const first = screen.getByText("Edited older thread");
+    const second = screen.getByText("Untouched newer thread");
+    expect(
+      Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
   });
 
   // Comment cards are memoized so page state that has nothing to do with the

@@ -29,6 +29,8 @@ import { IssueReactionRow } from "./issue-reaction-row";
 import { ActivityRow } from "./activity-row";
 import { CommentCard } from "./comment-card";
 import { useLastViewedStore } from "@/data/stores/last-viewed-store";
+import { useTimelineSortStore } from "@/data/stores/timeline-sort-store";
+import { threadLatestActivityAt } from "@multica/core/issues/timeline-sort";
 import { coalesceTimeline } from "@/lib/timeline-coalesce";
 import { buildTimelineRows, type TimelineRow } from "@/lib/timeline-thread";
 import { ImageSequenceProvider } from "@/lib/markdown/image-sequence";
@@ -85,18 +87,21 @@ export function TimelineList({
   // Top-level selection subscription gates the outer "tap-outside-to-dismiss"
   // Pressable below. When null, the Pressable stays disabled and every tap
   // passes through to comment cards / chip rows / reactions normally.
+  const { t } = useT("issues");
+  const { colorScheme } = useColorScheme();
   const selectingId = useCommentSelectStore((s) => s.selectingId);
+  const timelineSort = useTimelineSortStore((s) => s.sort);
+  const toggleTimelineSort = useTimelineSortStore((s) => s.toggleSort);
 
   // Server already returns ASC oldest-first. Pipeline:
   //   1. coalesceTimeline → merge consecutive identical activities
-  //   2. buildTimelineRows → reorder so replies sit adjacent to their parent
-  //      and tag each reply with `replyTo` for the card to render the
-  //      "↪ Replying to" header + thread-line border. This is the mobile
-  //      flat-list interpretation of web's recursive reply tree.
+  //   2. buildTimelineRows → bundle replies into their root row and order
+  //      threads according to the user's sort preference (default: latest
+  //      non-deleted reply at bottom).
   const data = useMemo<TimelineRow[]>(() => {
     if (!entries) return [];
-    return buildTimelineRows(coalesceTimeline(entries));
-  }, [entries]);
+    return buildTimelineRows(coalesceTimeline(entries), timelineSort);
+  }, [entries, timelineSort]);
 
   // Every image on this screen, in render order: the description first, then
   // each comment row with its replies (MUL-5752). Tapping any of them opens
@@ -146,9 +151,15 @@ export function TimelineList({
     if (!snapshot) return null;
     // First entry strictly newer than the snapshot anchors the divider;
     // divider draws ABOVE this row. If everything is older, no divider.
-    const found = data.find((r) => r.entry.created_at > snapshot);
+    const found = data.find((r) => {
+      const ts =
+        timelineSort === "latest_reply" && r.entry.type === "comment"
+          ? threadLatestActivityAt(r.entry, r.replies).created_at
+          : r.entry.created_at;
+      return ts > snapshot;
+    });
     return found ? found.entry.id : null;
-  }, [data]);
+  }, [data, timelineSort]);
   const dividerScrolledPastRef = useRef(false);
 
   useEffect(() => {
@@ -295,10 +306,28 @@ export function TimelineList({
       <IssueHeaderCard issue={issue} />
       <IssueDescription issueId={issue.id} description={issue.description} />
       <IssueReactionRow issue={issue} />
-      <View className="px-4 pt-4 pb-2 border-t border-border">
+      <View className="px-4 pt-4 pb-2 border-t border-border flex-row items-center justify-between">
         <Text className="text-xs uppercase tracking-wider text-muted-foreground font-medium">
-          Activity
+          {t("detail.activity")}
         </Text>
+        <Pressable
+          onPress={toggleTimelineSort}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={t("detail.timeline_sort_label")}
+          className="flex-row items-center gap-1 py-0.5 px-1.5 rounded active:opacity-70"
+        >
+          <Ionicons
+            name="swap-vertical-outline"
+            size={13}
+            color={THEME[colorScheme].mutedForeground}
+          />
+          <Text className="text-xs text-muted-foreground">
+            {timelineSort === "latest_reply"
+              ? t("detail.timeline_sort_latest_reply")
+              : t("detail.timeline_sort_created")}
+          </Text>
+        </Pressable>
       </View>
       {timelineLoading && (!entries || entries.length === 0) ? (
         <View className="py-6 items-center">

@@ -54,6 +54,9 @@
   "detail": {
     "properties": "属性",
     "activity": "动态",
+    "timeline_sort_label": "讨论排序方式",
+    "timeline_sort_latest_reply": "最新回复",
+    "timeline_sort_created": "创建时间",
     "comments": "评论",
     "comment": "评论",
     "reply": "回复",
