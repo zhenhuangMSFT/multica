@@ -27,6 +27,12 @@ var issueDecisionWithdrawCmd = &cobra.Command{
 	Args: exactArgs(1), RunE: runIssueDecisionWithdraw,
 }
 
+var issueDecisionReviewCmd = &cobra.Command{
+	Use: "review <issue-id>", Short: "Submit an independent second-opinion review for a pending decision",
+	Long: "Submits the designated reviewer agent's independent choice and reasoning after the decision owner clicked Help me decide. If the choice agrees with the requesting agent's recommendation, the decision auto-resolves and resumes the requesting agent; otherwise it returns to the owner with both positions.",
+	Args: exactArgs(1), RunE: runIssueDecisionReview,
+}
+
 func init() {
 	issueDecisionRequestCmd.Flags().String("owner", "", "Decision owner's user ID (defaults to yourself for human callers)")
 	issueDecisionRequestCmd.Flags().String("kind", "go_nogo", "Decision kind: go_nogo, input or choice")
@@ -35,14 +41,20 @@ func init() {
 	issueDecisionRequestCmd.Flags().String("question-file", "", "Read the question from a UTF-8 file inside the current working directory")
 	issueDecisionRequestCmd.Flags().String("context", "", "Short context summary (max 1200 bytes; defaults to the issue description excerpt)")
 	issueDecisionRequestCmd.Flags().String("recommendation", "", "Recommended choice (max 1200 bytes)")
+	issueDecisionRequestCmd.Flags().String("recommended-choice", "", "Optional structured recommended option (go/no_go or an exact choice option) for deterministic agent-review consensus")
 	issueDecisionRequestCmd.Flags().String("consequences", "", "Consequences and scope limits (max 1200 bytes)")
 	issueDecisionRequestCmd.Flags().String("output", "json", "Output format: json or table")
 	issueDecisionWithdrawCmd.Flags().String("reason", "", "Reason for withdrawing the pending decision (required, max 2000 bytes)")
 	issueDecisionWithdrawCmd.Flags().String("source-comment", "", "Optional comment ID that resolved the question out-of-band")
 	issueDecisionWithdrawCmd.Flags().String("decision-id", "", "Optional specific pending decision ID to withdraw")
 	issueDecisionWithdrawCmd.Flags().String("output", "json", "Output format: json or table")
+	issueDecisionReviewCmd.Flags().String("choice", "", "Your independent choice (go/no_go, one of the listed options, or input text)")
+	issueDecisionReviewCmd.Flags().String("reasoning", "", "Concise reasoning for your choice (required, max 2000 bytes)")
+	issueDecisionReviewCmd.Flags().String("decision-id", "", "Optional specific pending decision ID to review")
+	issueDecisionReviewCmd.Flags().String("output", "json", "Output format: json or table")
 	issueDecisionCmd.AddCommand(issueDecisionRequestCmd)
 	issueDecisionCmd.AddCommand(issueDecisionWithdrawCmd)
+	issueDecisionCmd.AddCommand(issueDecisionReviewCmd)
 	issueCmd.AddCommand(issueDecisionCmd)
 }
 
@@ -53,6 +65,7 @@ func runIssueDecisionRequest(cmd *cobra.Command, args []string) error {
 	owner, _ := cmd.Flags().GetString("owner")
 	summary, _ := cmd.Flags().GetString("context")
 	recommendation, _ := cmd.Flags().GetString("recommendation")
+	recommendedChoice, _ := cmd.Flags().GetString("recommended-choice")
 	consequences, _ := cmd.Flags().GetString("consequences")
 	for _, value := range []string{summary, recommendation, consequences} {
 		if len(value) > 1200 {
@@ -84,6 +97,10 @@ func runIssueDecisionRequest(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	normalizedRecChoice, err := protocol.NormalizeDecisionRecommendedChoice(kind, options, recommendedChoice)
+	if err != nil {
+		return err
+	}
 	client, err := newAPIClient(cmd)
 	if err != nil {
 		return err
@@ -104,6 +121,9 @@ func runIssueDecisionRequest(cmd *cobra.Command, args []string) error {
 	body := map[string]any{
 		"owner_id": owner, "kind": kind, "question": question,
 		"context": summary, "recommendation": recommendation, "consequences": consequences,
+	}
+	if normalizedRecChoice != "" {
+		body["recommended_choice"] = normalizedRecChoice
 	}
 	if len(options) > 0 {
 		body["options"] = options
@@ -167,5 +187,59 @@ func runIssueDecisionWithdraw(cmd *cobra.Command, args []string) error {
 		return cli.PrintJSON(os.Stdout, result)
 	}
 	fmt.Fprintf(os.Stdout, "Decision %s withdrawn on %s.\n", result.ID, ref.ID)
+	return nil
+}
+
+func runIssueDecisionReview(cmd *cobra.Command, args []string) error {
+	choice, _ := cmd.Flags().GetString("choice")
+	reasoning, _ := cmd.Flags().GetString("reasoning")
+	decisionID, _ := cmd.Flags().GetString("decision-id")
+	choice = strings.TrimSpace(choice)
+	reasoning = strings.TrimSpace(reasoning)
+	if choice == "" || len(choice) > 2000 {
+		return fmt.Errorf("choice is required and must not exceed 2000 bytes")
+	}
+	if reasoning == "" || len(reasoning) > 2000 {
+		return fmt.Errorf("reasoning is required and must not exceed 2000 bytes")
+	}
+	client, err := newAPIClient(cmd)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+	ref, err := resolveIssueRef(ctx, client, args[0])
+	if err != nil {
+		return fmt.Errorf("resolve issue: %w", err)
+	}
+	body := map[string]any{
+		"choice":    choice,
+		"reasoning": reasoning,
+	}
+	if strings.TrimSpace(decisionID) != "" {
+		body["decision_id"] = strings.TrimSpace(decisionID)
+	}
+	var result struct {
+		ID             string `json:"id"`
+		State          string `json:"state"`
+		ReviewState    string `json:"review_state"`
+		Answer         string `json:"answer,omitempty"`
+		ReviewerChoice string `json:"reviewer_choice,omitempty"`
+	}
+	if err := client.PostJSON(ctx, "/api/issues/"+ref.ID+"/decision/review", body, &result); err != nil {
+		return fmt.Errorf("submit decision review: %w", err)
+	}
+	if result.ID == "" || result.ReviewState == "" {
+		return fmt.Errorf("decision review was sent but could not be verified; refresh the issue before retrying")
+	}
+	output, _ := cmd.Flags().GetString("output")
+	if output == "json" {
+		return cli.PrintJSON(os.Stdout, result)
+	}
+	if result.ReviewState == "agreed" && result.State == "answered" {
+		fmt.Fprintf(os.Stdout, "Decision %s resolved by agent consensus on %s (%s).\n", result.ID, ref.ID, result.Answer)
+	} else {
+		fmt.Fprintf(os.Stdout, "Decision %s review recorded (%s) on %s; awaiting owner tradeoff.\n", result.ID, result.ReviewState, ref.ID)
+	}
 	return nil
 }

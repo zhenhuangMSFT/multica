@@ -771,3 +771,162 @@ func TestDecisionAutoClosesWhenIssueMovesToTerminalStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestDecisionHelpDecideConsensusAutoResolvesAndResumesRequester(t *testing.T) {
+	requester := createHandlerTestAgent(t, "Consensus Requester", nil)
+	reviewer := createHandlerTestAgent(t, "Consensus Reviewer", nil)
+	issueID := createCommentTriggerPreviewIssue(t, "Help me decide consensus", "agent", requester)
+
+	createReq := decisionRequest(http.MethodPost, issueID, "", map[string]any{
+		"owner_id":           testUserID,
+		"question":           "Which rollout option should we take?",
+		"kind":               "choice",
+		"options":            []string{"Internal", "Partners"},
+		"recommendation":     "Partners — broader signal with bounded risk.",
+		"recommended_choice": "Partners",
+	})
+	createReq.Header.Set("X-Actor-Source", "task_token")
+	createReq.Header.Set("X-Agent-ID", requester)
+	var created DecisionResponse
+	testutil.Call(t, testHandler.CreateIssueDecision, createReq).Want(http.StatusCreated).JSON(&created)
+	if created.RecommendedChoice != "Partners" {
+		t.Fatalf("expected recommended_choice Partners, got %+v", created)
+	}
+
+	// Owner asks reviewer agent to help decide.
+	var helpResp DecisionResponse
+	testutil.Call(t, testHandler.RequestDecisionHelp, decisionRequest(http.MethodPost, issueID, "/help-decide", map[string]string{
+		"decision_id":       created.ID,
+		"reviewer_agent_id": reviewer,
+		"note":              "Verify rollout blast radius",
+	})).Want(http.StatusOK).JSON(&helpResp)
+	if helpResp.ReviewState != "pending" || helpResp.ReviewerAgentID != reviewer {
+		t.Fatalf("unexpected help response: %+v", helpResp)
+	}
+	if got := countQueuedCommentTriggerTasks(t, issueID, reviewer); got != 1 {
+		t.Fatalf("expected reviewer agent task queued, got %d", got)
+	}
+
+	// Reviewer agent independently agrees on "Partners".
+	reviewReq := decisionRequest(http.MethodPost, issueID, "/review", map[string]string{
+		"decision_id": created.ID,
+		"choice":      "Partners",
+		"reasoning":   "Telemetry confirms Partners cohort is safe.",
+	})
+	reviewReq.Header.Set("X-Actor-Source", "task_token")
+	reviewReq.Header.Set("X-Agent-ID", reviewer)
+	var agreed DecisionResponse
+	testutil.Call(t, testHandler.SubmitDecisionReview, reviewReq).Want(http.StatusOK).JSON(&agreed)
+	if agreed.State != "answered" || agreed.Answer != "Partners" || agreed.ReviewState != "agreed" || agreed.ClosedBy != "consensus:"+reviewer {
+		t.Fatalf("unexpected consensus response: %+v", agreed)
+	}
+	if got := countQueuedCommentTriggerTasks(t, issueID, requester); got != 1 {
+		t.Fatalf("expected requesting agent resumed once on consensus, got %d", got)
+	}
+	var receipt string
+	if err := testPool.QueryRow(t.Context(), `SELECT content FROM comment WHERE id = $1`, created.ID).Scan(&receipt); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(receipt, "delegated agent consensus") || !strings.Contains(receipt, "mention://agent/"+requester) {
+		t.Fatalf("unexpected consensus receipt: %s", receipt)
+	}
+}
+
+func TestDecisionHelpDecideDisagreementReturnsToOwner(t *testing.T) {
+	requester := createHandlerTestAgent(t, "Disagree Requester", nil)
+	reviewer := createHandlerTestAgent(t, "Disagree Reviewer", nil)
+	issueID := createCommentTriggerPreviewIssue(t, "Help me decide disagreement", "agent", requester)
+
+	createReq := decisionRequest(http.MethodPost, issueID, "", map[string]string{
+		"owner_id":       testUserID,
+		"question":       "Ship to staging?",
+		"kind":           "go_nogo",
+		"recommendation": "Go — tests are green.",
+	})
+	createReq.Header.Set("X-Actor-Source", "task_token")
+	createReq.Header.Set("X-Agent-ID", requester)
+	var created DecisionResponse
+	testutil.Call(t, testHandler.CreateIssueDecision, createReq).Want(http.StatusCreated).JSON(&created)
+
+	testutil.Call(t, testHandler.RequestDecisionHelp, decisionRequest(http.MethodPost, issueID, "/help-decide", map[string]string{
+		"decision_id":       created.ID,
+		"reviewer_agent_id": reviewer,
+	})).Want(http.StatusOK)
+
+	// Reviewer agent disagrees ("no_go") -> stays pending for owner tradeoff, does NOT resume requester.
+	reviewReq := decisionRequest(http.MethodPost, issueID, "/review", map[string]string{
+		"decision_id": created.ID,
+		"choice":      "no_go",
+		"reasoning":   "Migration rollback is untested.",
+	})
+	reviewReq.Header.Set("X-Actor-Source", "task_token")
+	reviewReq.Header.Set("X-Agent-ID", reviewer)
+	var disagreed DecisionResponse
+	testutil.Call(t, testHandler.SubmitDecisionReview, reviewReq).Want(http.StatusOK).JSON(&disagreed)
+	if disagreed.State != "pending" || disagreed.ReviewState != "disagreed" || disagreed.ReviewerChoice != "no_go" || disagreed.ReviewerNote != "Migration rollback is untested." {
+		t.Fatalf("unexpected disagreement response: %+v", disagreed)
+	}
+	if got := countQueuedCommentTriggerTasks(t, issueID, requester); got != 0 {
+		t.Fatalf("disagreement must not resume requesting agent, got %d tasks", got)
+	}
+
+	// Owner can still make the final decision afterwards.
+	var final DecisionResponse
+	testutil.Call(t, testHandler.RespondToIssueDecision, decisionRequest(http.MethodPost, issueID, "/respond", map[string]string{
+		"decision_id": created.ID,
+		"answer":      "no_go",
+		"note":        "Siding with reviewer until rollback is verified.",
+	})).Want(http.StatusOK).JSON(&final)
+	if final.State != "answered" || final.Answer != "no_go" {
+		t.Fatalf("expected owner to resolve after disagreement, got %+v", final)
+	}
+}
+
+func TestDecisionHelpDecideAuthorizationAndValidation(t *testing.T) {
+	requester := createHandlerTestAgent(t, "Auth Requester", nil)
+	reviewer := createHandlerTestAgent(t, "Auth Reviewer", nil)
+	bystander := createHandlerTestAgent(t, "Auth Bystander", nil)
+	issueID := dbfx.Issue(t, "Help me decide auth")
+
+	createReq := decisionRequest(http.MethodPost, issueID, "", map[string]string{
+		"owner_id": testUserID,
+		"question": "Proceed?",
+		"kind":     "go_nogo",
+	})
+	createReq.Header.Set("X-Actor-Source", "task_token")
+	createReq.Header.Set("X-Agent-ID", requester)
+	var created DecisionResponse
+	testutil.Call(t, testHandler.CreateIssueDecision, createReq).Want(http.StatusCreated).JSON(&created)
+
+	// Agents cannot self-invoke help-decide.
+	agentHelp := decisionRequest(http.MethodPost, issueID, "/help-decide", map[string]string{
+		"decision_id": created.ID, "reviewer_agent_id": reviewer,
+	})
+	agentHelp.Header.Set("X-Actor-Source", "task_token")
+	agentHelp.Header.Set("X-Agent-ID", requester)
+	testutil.Call(t, testHandler.RequestDecisionHelp, agentHelp).Want(http.StatusForbidden)
+
+	// Requester cannot be chosen as its own reviewer.
+	testutil.Call(t, testHandler.RequestDecisionHelp, decisionRequest(http.MethodPost, issueID, "/help-decide", map[string]string{
+		"decision_id": created.ID, "reviewer_agent_id": requester,
+	})).Want(http.StatusBadRequest)
+
+	// Valid request succeeds, duplicate request conflicts.
+	testutil.Call(t, testHandler.RequestDecisionHelp, decisionRequest(http.MethodPost, issueID, "/help-decide", map[string]string{
+		"decision_id": created.ID, "reviewer_agent_id": reviewer,
+	})).Want(http.StatusOK)
+	testutil.Call(t, testHandler.RequestDecisionHelp, decisionRequest(http.MethodPost, issueID, "/help-decide", map[string]string{
+		"decision_id": created.ID, "reviewer_agent_id": bystander,
+	})).Want(http.StatusConflict)
+
+	// Bystander agent and human owner cannot submit the reviewer's verdict.
+	bystanderReview := decisionRequest(http.MethodPost, issueID, "/review", map[string]string{
+		"decision_id": created.ID, "choice": "go", "reasoning": "Looks fine",
+	})
+	bystanderReview.Header.Set("X-Actor-Source", "task_token")
+	bystanderReview.Header.Set("X-Agent-ID", bystander)
+	testutil.Call(t, testHandler.SubmitDecisionReview, bystanderReview).Want(http.StatusForbidden)
+	testutil.Call(t, testHandler.SubmitDecisionReview, decisionRequest(http.MethodPost, issueID, "/review", map[string]string{
+		"decision_id": created.ID, "choice": "go", "reasoning": "Owner cannot impersonate reviewer",
+	})).Want(http.StatusForbidden)
+}

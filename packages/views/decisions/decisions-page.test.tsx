@@ -8,7 +8,16 @@ import type { Decision } from "@multica/core/decisions/schema";
 import { DecisionsPage, IssueDecision } from "./decisions-page";
 import inbox from "../locales/en/inbox.json";
 
-vi.mock("@multica/core/api", () => ({ api: { listDecisions: vi.fn(), answerDecision: vi.fn(), dismissDecision: vi.fn(), requestDecision: vi.fn() } }));
+vi.mock("@multica/core/api", () => ({
+  api: {
+    listDecisions: vi.fn(),
+    answerDecision: vi.fn(),
+    dismissDecision: vi.fn(),
+    requestDecision: vi.fn(),
+    helpDecideDecision: vi.fn(),
+    listAgents: vi.fn(async () => []),
+  },
+}));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: vi.fn(() => "workspace-1") }));
 vi.mock("@multica/core/auth", () => ({
   useAuthStore: (selector: (state: { user: { id: string } }) => unknown) => selector({ user: { id: "member-1" } }),
@@ -20,7 +29,19 @@ vi.mock("../navigation", () => ({
 vi.mock("../layout/page-header", () => ({
   PAGE_GUTTER: "px-4", PageHeader: ({ children }: { children: ReactNode }) => <header>{children}</header>,
 }));
-vi.mock("../i18n", () => ({ useT: () => ({ t: (selector: (resources: typeof inbox) => string) => selector(inbox) }) }));
+vi.mock("../i18n", () => ({
+  useT: () => ({
+    t: (selector: (resources: typeof inbox) => string, vars?: Record<string, string>) => {
+      let text = selector(inbox);
+      if (vars) {
+        for (const [k, v] of Object.entries(vars)) {
+          text = text.replace(`{{${k}}}`, v);
+        }
+      }
+      return text;
+    },
+  }),
+}));
 
 const decision: Decision = {
   id: "decision-1", issue_id: "issue-1", identifier: "TEST-1", title: "Ship", issue_status: "blocked",
@@ -28,6 +49,8 @@ const decision: Decision = {
   state: "pending", requested_at: "", requested_by: "agent:agent-1",
   answer: "", note: "", responded_at: "",
   closed_by: "", source_comment_id: "",
+  recommended_choice: "",
+  review_state: "", reviewer_agent_id: "", reviewer_choice: "", reviewer_note: "", reviewed_at: "",
   stale: false, stale_reason: "", stale_preview: "", stale_comment_at: "",
   context: "", recommendation: "", consequences: "",
 };
@@ -270,4 +293,67 @@ it.each(["unknown", "choice"] as const)("does not substitute approval buttons fo
   const card = (await screen.findByText(decision.question)).closest("article")!;
   expect(within(card).queryByRole("button")).not.toBeInTheDocument();
   expect(within(card).getByRole("alert")).toHaveTextContent("not supported");
+});
+
+it("lets the owner pull in a second active agent with Help me decide and excludes the requester", async () => {
+  vi.spyOn(api, "listAgents").mockResolvedValue([
+    { id: "agent-1", name: "Requester Bot", archived_at: null } as never,
+    { id: "agent-2", name: "Reviewer Bot", archived_at: null } as never,
+    { id: "agent-3", name: "Archived Bot", archived_at: "2026-01-01T00:00:00Z" } as never,
+  ]);
+  vi.spyOn(api, "listDecisions").mockResolvedValue({ items: [decision], next_cursor: "" });
+  const help = vi.spyOn(api, "helpDecideDecision").mockResolvedValue({
+    ...decision,
+    review_state: "pending",
+    reviewer_agent_id: "agent-2",
+  });
+  renderPage();
+  const card = (await screen.findByText(decision.question)).closest("article")!;
+  fireEvent.click(within(card).getByRole("button", { name: "Help me decide" }));
+  const select = within(card).getByLabelText("Reviewer agent");
+  expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["Reviewer Bot"]);
+  fireEvent.change(within(card).getByLabelText("Guidance for reviewer (optional)"), {
+    target: { value: "Check rollback plan" },
+  });
+  fireEvent.click(within(card).getByRole("button", { name: "Ask agent to review" }));
+  await screen.findByText(inbox.decisions.help_decide_queued);
+  expect(help).toHaveBeenCalledWith({
+    issueId: "issue-1",
+    decisionId: "decision-1",
+    reviewerAgentId: "agent-2",
+    note: "Check rollback plan",
+  });
+});
+
+it("shows side-by-side positions on agent disagreement and consensus badge in history", async () => {
+  vi.spyOn(api, "listAgents").mockResolvedValue([
+    { id: "agent-2", name: "Reviewer Bot", archived_at: null } as never,
+  ]);
+  vi.spyOn(api, "listDecisions").mockImplementation(async (state) => ({
+    items: state === "pending"
+      ? [{
+          ...decision,
+          recommendation: "Go — staging checks passed.",
+          review_state: "disagreed",
+          reviewer_agent_id: "agent-2",
+          reviewer_choice: "no_go",
+          reviewer_note: "Rollback migration is untested.",
+        }]
+      : [{
+          ...decision,
+          id: "decision-2",
+          state: "answered",
+          answer: "go",
+          closed_by: "consensus:agent-2",
+          review_state: "agreed",
+          reviewer_agent_id: "agent-2",
+        }],
+    next_cursor: "",
+  }));
+  renderPage();
+  await screen.findByText(inbox.decisions.help_decide_disagreed);
+  expect(screen.getByText("Reviewer (Reviewer Bot)")).toBeInTheDocument();
+  expect(screen.getByText("Rollback migration is untested.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "History" }));
+  await screen.findByText(inbox.decisions.answered_consensus);
 });

@@ -130,3 +130,30 @@ it("counts unique pending decisions across pages and tracks pagination overflow"
     }),
   ).toEqual({ count: 2, hasMore: false });
 });
+
+it("requests help deciding and parses review consensus and disagreement fields", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    ...decision,
+    recommended_choice: "go",
+    review_state: "pending",
+    reviewer_agent_id: "agent-2",
+    trigger_outcomes: [{ target_type: "agent", target_id: "agent-2", status: "queued" }],
+  })));
+  vi.stubGlobal("fetch", fetchMock);
+  const client = new ApiClient("https://example.test");
+  const result = await client.helpDecideDecision({
+    issueId: "issue-1",
+    decisionId: "decision-1",
+    reviewerAgentId: "agent-2",
+    note: "Focus on rollback safety",
+  });
+  expect(fetchMock.mock.calls[0]?.[0]).toContain("/api/issues/issue-1/decision/help-decide");
+  expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body)).toEqual({
+    decision_id: "decision-1",
+    reviewer_agent_id: "agent-2",
+    note: "Focus on rollback safety",
+  });
+  expect(result.review_state).toBe("pending");
+  expect(result.reviewer_agent_id).toBe("agent-2");
+  expect(result.recommended_choice).toBe("go");
+});

@@ -41,7 +41,20 @@
     "refresh": "更新",
     "retry": "再試行",
     "load_more": "さらに読み込む",
-    "unsupported": "この判断の種類は未対応です。タスクを開いて回答してください。"
+    "unsupported": "この判断の種類は未対応です。タスクを開いて回答してください。",
+    "help_decide": "判断を手伝ってもらう",
+    "help_decide_desc": "別のエージェントに独立したセカンドオピニオンを求めます。両者が同じ選択で一致すれば自動解決し、意見が分かれた場合は双方の見解を並べてあなたに返します。",
+    "help_decide_select_agent": "レビュー担当エージェント",
+    "help_decide_note": "レビュー担当への補足（任意）",
+    "help_decide_send": "レビューを依頼",
+    "help_decide_cancel": "キャンセル",
+    "help_decide_no_agents": "このワークスペースにレビュー可能な他のアクティブなエージェントがいません。",
+    "help_decide_pending": "{{agent}} からの独立レビューを待っています。",
+    "help_decide_queued": "レビュー依頼を送信しました。担当エージェントがキューに登録されました。",
+    "help_decide_disagreed": "エージェント間の意見が分かれました — 最終判断が必要です",
+    "help_decide_reviewed": "セカンドオピニオンが届きました — 最終判断が必要です",
+    "help_decide_reviewer_position": "レビュー担当 ({{agent}})",
+    "answered_consensus": "エージェント合意で解決"
   },
   "page": {
     "title": "インボックス",

@@ -18,12 +18,18 @@ export const DecisionSchema = z.object({
   requested_by: z.string(),
   context: z.string().default(""),
   recommendation: z.string().default(""),
+  recommended_choice: z.string().default(""),
   consequences: z.string().default(""),
   answer: z.string().default(""),
   note: z.string().default(""),
   responded_at: z.string().default(""),
   closed_by: z.string().default(""),
   source_comment_id: z.string().default(""),
+  review_state: z.enum(["", "pending", "agreed", "disagreed", "reviewed"]).catch("").default(""),
+  reviewer_agent_id: z.string().default(""),
+  reviewer_choice: z.string().default(""),
+  reviewer_note: z.string().default(""),
+  reviewed_at: z.string().default(""),
   stale: z.boolean().default(false),
   stale_reason: z.string().default(""),
   stale_preview: z.string().default(""),
@@ -49,7 +55,15 @@ export interface RequestDecision {
   options?: string[];
   context?: string;
   recommendation?: string;
+  recommendedChoice?: string;
   consequences?: string;
+}
+
+export interface HelpDecideDecision {
+  issueId: string;
+  decisionId: string;
+  reviewerAgentId: string;
+  note?: string;
 }
 
 export interface AnswerDecision {

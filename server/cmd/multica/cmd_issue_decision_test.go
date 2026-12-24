@@ -20,6 +20,7 @@ func decisionTestCmd() *cobra.Command {
 	cmd.Flags().String("output", "json", "")
 	cmd.Flags().String("context", "", "")
 	cmd.Flags().String("recommendation", "", "")
+	cmd.Flags().String("recommended-choice", "", "")
 	cmd.Flags().String("consequences", "", "")
 	return cmd
 }
@@ -130,5 +131,49 @@ func TestRunIssueDecisionWithdrawValidatesReason(t *testing.T) {
 	_ = cmd.Flags().Set("reason", "   ")
 	if err := runIssueDecisionWithdraw(cmd, []string{testIssueUUID}); err == nil {
 		t.Fatal("blank reason accepted")
+	}
+}
+
+func decisionReviewTestCmd() *cobra.Command {
+	cmd := &cobra.Command{}
+	cmd.Flags().String("choice", "", "")
+	cmd.Flags().String("reasoning", "", "")
+	cmd.Flags().String("decision-id", "", "")
+	cmd.Flags().String("output", "json", "")
+	return cmd
+}
+
+func TestRunIssueDecisionReview(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/issues/" + testIssueUUID:
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": testIssueUUID, "identifier": "TEST-1", "title": "Ship"})
+		case "POST /api/issues/" + testIssueUUID + "/decision/review":
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "decision-1", "state": "answered", "review_state": "agreed",
+				"answer": body["choice"], "reviewer_choice": body["choice"],
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+	t.Setenv("MULTICA_TOKEN", "test-token")
+	cmd := decisionReviewTestCmd()
+	_ = cmd.Flags().Set("choice", "  go  ")
+	_ = cmd.Flags().Set("reasoning", "  Staging checks look solid.  ")
+	_ = cmd.Flags().Set("decision-id", "decision-1")
+	out, err := captureStdout(t, func() error { return runIssueDecisionReview(cmd, []string{testIssueUUID}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body["choice"] != "go" || body["reasoning"] != "Staging checks look solid." || body["decision_id"] != "decision-1" || !strings.Contains(out, "agreed") {
+		t.Fatalf("body=%v output=%s", body, out)
 	}
 }

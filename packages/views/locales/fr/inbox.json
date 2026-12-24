@@ -41,7 +41,20 @@
     "refresh": "Actualiser",
     "retry": "Réessayer",
     "load_more": "Afficher plus",
-    "unsupported": "Ce type de décision n'est pas pris en charge. Ouvrez la tâche pour répondre."
+    "unsupported": "Ce type de décision n'est pas pris en charge. Ouvrez la tâche pour répondre.",
+    "help_decide": "M'aider à décider",
+    "help_decide_desc": "Demandez un second avis indépendant à un autre agent. S'ils choisissent la même option, la décision est résolue automatiquement ; sinon, les deux positions vous reviennent.",
+    "help_decide_select_agent": "Agent relecteur",
+    "help_decide_note": "Indication pour le relecteur (facultatif)",
+    "help_decide_send": "Demander l'avis de l'agent",
+    "help_decide_cancel": "Annuler",
+    "help_decide_no_agents": "Aucun autre agent actif n'est disponible dans cet espace pour examiner cette décision.",
+    "help_decide_pending": "En attente de l'avis indépendant de {{agent}}.",
+    "help_decide_queued": "Demande d'avis envoyée. L'agent relecteur a été mis en file d'attente.",
+    "help_decide_disagreed": "Les agents ne sont pas d'accord — votre arbitrage est requis",
+    "help_decide_reviewed": "Second avis reçu — votre choix est requis",
+    "help_decide_reviewer_position": "Relecteur ({{agent}})",
+    "answered_consensus": "Résolu par consensus d'agents"
   },
   "page": {
     "title": "Boîte de réception",

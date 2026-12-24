@@ -13,6 +13,7 @@ import type {
   DecisionPage,
   DecisionState,
   DismissDecision,
+  HelpDecideDecision,
   RequestDecision,
   WithdrawDecision,
 } from "./schema";
@@ -104,6 +105,18 @@ export function useWithdrawDecision() {
   const wsId = useWorkspaceId();
   return useMutation({
     mutationFn: (data: WithdrawDecision) => api.withdrawDecision(data),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: decisionKeys.all(wsId) });
+      void qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
+    },
+  });
+}
+
+export function useHelpDecideDecision() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceId();
+  return useMutation({
+    mutationFn: (data: HelpDecideDecision) => api.helpDecideDecision(data),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: decisionKeys.all(wsId) });
       void qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
