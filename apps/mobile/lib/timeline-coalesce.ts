@@ -24,8 +24,25 @@ import type { TimelineEntry } from "@multica/core/types";
 import type { TimelineRow } from "@/lib/timeline-thread";
 
 const COALESCE_MS = 2 * 60 * 1000;
-const NO_TIME_LIMIT_ACTIONS = new Set(["task_completed", "task_failed"]);
-const NEVER_COALESCE_ACTIONS = new Set(["squad_leader_evaluated"]);
+const NO_TIME_LIMIT_ACTIONS = new Set([
+  "task_completed",
+  "task_failed",
+  "wakeup_checkin",
+]);
+// Duplicate marks name a different issue on every row; wakeup lifecycle and
+// squad evaluation events carry distinct audit details. Matches web's
+// packages/views/issues/components/issue-detail.tsx.
+const NEVER_COALESCE_ACTIONS = new Set([
+  "squad_leader_evaluated",
+  "wakeup_created",
+  "wakeup_triggered",
+  "wakeup_timed_out",
+  "wakeup_paused",
+  "duplicate_marked",
+  "duplicate_unmarked",
+  "duplicate_added",
+  "duplicate_removed",
+]);
 
 function canCoalesceActivities(
   prev: TimelineEntry | undefined,

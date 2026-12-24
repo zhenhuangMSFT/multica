@@ -79,6 +79,8 @@ interface Props {
    *  flash that reply's wrapper (bg only). Mirrors web's distinction at
    *  packages/views/issues/components/comment-card.tsx:498-682. */
   highlightedCommentId?: string | null;
+  /** Called with the server-issued comment ID when an inline Retry succeeds. */
+  onCommentAccepted?: (commentId: string) => void;
 }
 
 export function CommentCard({
@@ -87,6 +89,7 @@ export function CommentCard({
   issueId,
   issueIdentifier,
   highlightedCommentId,
+  onCommentAccepted,
 }: Props) {
   // Resolved threads default to a single-line bar; tap expands in place for
   // the current session. Unmount (scroll out of viewport) resets — same
@@ -187,6 +190,7 @@ export function CommentCard({
             issueId={issueId}
             issueIdentifier={issueIdentifier}
             onPressChange={handlePressChange}
+            onCommentAccepted={onCommentAccepted}
           />
           {/* A deleted reply renders nothing: its row is kept only so its own
            *  replies keep a direct parent (#8296), and this list is flat, so
@@ -200,6 +204,7 @@ export function CommentCard({
                 issueId={issueId}
                 issueIdentifier={issueIdentifier}
                 onPressChange={handlePressChange}
+                onCommentAccepted={onCommentAccepted}
               />
               <ReplyHighlightOverlay
                 active={highlightId === reply.id}
@@ -411,11 +416,13 @@ function CommentBody({
   issueId,
   issueIdentifier,
   onPressChange,
+  onCommentAccepted,
 }: {
   entry: TimelineEntry;
   issueId: string;
   issueIdentifier: string | undefined;
   onPressChange?: (entryId: string, pressed: boolean) => void;
+  onCommentAccepted?: (commentId: string) => void;
 }) {
   // When this comment is the active selection target, drop the long-press
   // wrapper AND make the markdown selectable — so the next long-press
@@ -479,12 +486,21 @@ function CommentBody({
     // mutation's own optimistic insert lands on a clean slate instead of
     // creating a duplicate row. The new attempt mints a fresh optimistic id.
     discardFailedComment(qc, wsId, issueId, entry.id);
-    createComment.mutate({
-      content: failed.content,
-      parentId: failed.parentId,
-      attachmentIds: failed.attachmentIds,
-    });
-  }, [failed, qc, wsId, issueId, entry.id, createComment]);
+    createComment.mutate(
+      {
+        content: failed.content,
+        parentId: failed.parentId,
+        attachmentIds: failed.attachmentIds,
+      },
+      {
+        onSuccess: (created) => {
+          if (created?.id) {
+            onCommentAccepted?.(created.id);
+          }
+        },
+      },
+    );
+  }, [failed, qc, wsId, issueId, entry.id, createComment, onCommentAccepted]);
 
   const handleDiscard = useCallback(() => {
     if (!wsId) return;

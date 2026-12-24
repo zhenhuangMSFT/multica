@@ -34,9 +34,10 @@ import { threadLatestActivityAt } from "@multica/core/issues/timeline-sort";
 import { coalesceTimelineRows } from "@/lib/timeline-coalesce";
 import {
   buildTimelineRows,
-  collectTimelineItemIds,
-  countIncomingTimelineItems,
+  collectSettledTimelineEntryIds,
+  findTimelineJumpTargetIndex,
   findTimelineRowIndexByCommentId,
+  reconcileUnreadTimelineIds,
   type TimelineRow,
 } from "@/lib/timeline-thread";
 import { ImageSequenceProvider } from "@/lib/markdown/image-sequence";
@@ -66,6 +67,9 @@ interface Props {
    *  mode, replying to an older thread moves its row to the bottom). */
   postedCommentId?: string | null;
   onPostedCommentHandled?: () => void;
+  /** Called when an inline Retry inside CommentCard succeeds so it follows
+   *  the same local-acceptance + scroll-follow path as the composer. */
+  onCommentAccepted?: (commentId: string) => void;
 }
 
 /** How long the flash stays "claimed" before we let a new highlight take
@@ -95,6 +99,7 @@ export function TimelineList({
   highlightNonce,
   postedCommentId,
   onPostedCommentHandled,
+  onCommentAccepted,
 }: Props) {
   // Top-level selection subscription gates the outer "tap-outside-to-dismiss"
   // Pressable below. When null, the Pressable stays disabled and every tap
@@ -192,45 +197,57 @@ export function TimelineList({
   }, [highlightCommentId, highlightNonce, data.length]);
 
   // ── New-comment-while-reading chip ────────────────────────────────────
-  // Track settled entry and reply IDs rather than row count: replying to an
-  // existing thread can move its row without changing `data.length`. When a
-  // remote entry/reply arrives while the user is NOT at the bottom, surface a
-  // floating "↓ N new" chip instead of forcing a scroll.
-  const [newCount, setNewCount] = useState(0);
+  // Track settled, visible source entry IDs BEFORE grouping/coalescing so
+  // toggling sort order never fabricates "new" items, and empty initial loads
+  // still arm the baseline. Retaining unread IDs lets the jump chip target
+  // the containing row even in `created` mode where replies stay above the
+  // bottom row.
+  const [unreadIds, setUnreadIds] = useState<string[]>([]);
+  const newCount = unreadIds.length;
   const isAtBottomRef = useRef(true);
   const seenIdsRef = useRef<Set<string> | null>(null);
   const localAcceptedIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (postedCommentId) {
-      localAcceptedIdsRef.current.add(postedCommentId);
-    }
+    if (!postedCommentId) return;
+    localAcceptedIdsRef.current.add(postedCommentId);
+    // Reconcile local WS echo that arrived before POST resolved, including
+    // non-final rows (e.g. replying to an older thread in `created` mode).
+    setUnreadIds((prev) =>
+      prev.includes(postedCommentId)
+        ? prev.filter((id) => id !== postedCommentId)
+        : prev,
+    );
   }, [postedCommentId]);
 
   useEffect(() => {
     seenIdsRef.current = null;
     localAcceptedIdsRef.current.clear();
-    setNewCount(0);
+    setUnreadIds([]);
   }, [issue.id]);
 
   useEffect(() => {
-    const nextIds = collectTimelineItemIds(data);
+    if (entries === undefined) return;
+    const nextIds = collectSettledTimelineEntryIds(entries);
     if (seenIdsRef.current === null) {
-      if (nextIds.size > 0) {
-        seenIdsRef.current = nextIds;
-      }
+      seenIdsRef.current = nextIds;
       return;
     }
-    const incoming = countIncomingTimelineItems(
-      nextIds,
-      seenIdsRef.current,
-      localAcceptedIdsRef.current,
-    );
+    const prevSeen = seenIdsRef.current;
     seenIdsRef.current = nextIds;
-    if (incoming > 0 && !isAtBottomRef.current) {
-      setNewCount((prev) => prev + incoming);
+    if (isAtBottomRef.current) {
+      setUnreadIds((prev) => (prev.length > 0 ? [] : prev));
+      return;
     }
-  }, [data]);
+    setUnreadIds((prev) =>
+      reconcileUnreadTimelineIds(
+        prev,
+        nextIds,
+        prevSeen,
+        localAcceptedIdsRef.current,
+      ),
+    );
+  }, [entries]);
 
   const handleScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -241,17 +258,12 @@ export function TimelineList({
       isAtBottomRef.current = distFromBottom < AT_BOTTOM_SLACK_PX;
       // Reaching the bottom clears the unread-new chip — same iMessage /
       // chat-app semantic: "I've caught up".
-      if (!wasAtBottom && isAtBottomRef.current && newCount > 0) {
-        setNewCount(0);
+      if (!wasAtBottom && isAtBottomRef.current && unreadIds.length > 0) {
+        setUnreadIds([]);
       }
     },
-    [newCount],
+    [unreadIds.length],
   );
-
-  const onJumpToNew = useCallback(() => {
-    listRef.current?.scrollToEnd({ animated: true });
-    setNewCount(0);
-  }, []);
 
   // ── Inject divider as a sentinel row before its anchor entry ──────────
   // FlatList wants a flat data[] and a stable key per row. Rather than
@@ -276,6 +288,20 @@ export function TimelineList({
     return [...data.slice(0, anchorIdx), divider, ...data.slice(anchorIdx)];
   }, [data, dividerAnchorId]);
 
+  const onJumpToNew = useCallback(() => {
+    const index = findTimelineJumpTargetIndex(dataWithDivider, unreadIds);
+    if (index < 0 || index === dataWithDivider.length - 1) {
+      listRef.current?.scrollToEnd({ animated: true });
+    } else {
+      listRef.current?.scrollToIndex({
+        index,
+        animated: true,
+        viewPosition: 1,
+      });
+    }
+    setUnreadIds([]);
+  }, [dataWithDivider, unreadIds]);
+
   // Follow locally accepted comments/replies to their containing row (which
   // moves to the bottom in `latest_reply` mode).
   useEffect(() => {
@@ -287,7 +313,7 @@ export function TimelineList({
     if (index < 0) return;
     if (index === dataWithDivider.length - 1) {
       listRef.current?.scrollToEnd({ animated: true });
-      setNewCount(0);
+      setUnreadIds([]);
     } else {
       listRef.current?.scrollToIndex({
         index,
@@ -474,6 +500,7 @@ export function TimelineList({
               issueId={issue.id}
               issueIdentifier={issue.identifier}
               highlightedCommentId={highlightedId}
+              onCommentAccepted={onCommentAccepted}
             />
           ) : (
             <ActivityRow entry={item.entry} />

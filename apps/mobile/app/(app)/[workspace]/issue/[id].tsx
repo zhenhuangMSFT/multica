@@ -226,6 +226,7 @@ export default function IssueDetail() {
             highlightNonce={h}
             postedCommentId={postedCommentId}
             onPostedCommentHandled={clearPostedCommentId}
+            onCommentAccepted={setPostedCommentId}
           />
           <InlineCommentComposer
             issueId={id}
