@@ -109,3 +109,58 @@ export function buildTimelineRows(
     return left.id.localeCompare(right.id);
   });
 }
+
+const OPTIMISTIC_ID_PREFIX = "optimistic-";
+
+/**
+ * Collect every settled (non-optimistic) entry and reply ID present in the
+ * rendered timeline rows. Used to detect incoming remote replies even when
+ * replying to an existing thread moves a row without changing `rows.length`.
+ */
+export function collectTimelineItemIds(rows: TimelineRow[]): Set<string> {
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (!row.entry.id.startsWith(OPTIMISTIC_ID_PREFIX)) {
+      ids.add(row.entry.id);
+    }
+    for (const reply of row.replies) {
+      if (!reply.id.startsWith(OPTIMISTIC_ID_PREFIX)) {
+        ids.add(reply.id);
+      }
+    }
+  }
+  return ids;
+}
+
+/**
+ * Count settled entries/replies in `nextIds` that were not present in
+ * `seenIds` and are not in `ignoredIds` (e.g. locally accepted sends).
+ */
+export function countIncomingTimelineItems(
+  nextIds: ReadonlySet<string>,
+  seenIds: ReadonlySet<string>,
+  ignoredIds?: ReadonlySet<string>,
+): number {
+  let count = 0;
+  for (const id of nextIds) {
+    if (!seenIds.has(id) && !ignoredIds?.has(id)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Find the row index in `rows` containing `commentId` (either as the row's
+ * root entry or as one of its bundled replies).
+ */
+export function findTimelineRowIndexByCommentId(
+  rows: TimelineRow[],
+  commentId: string,
+): number {
+  return rows.findIndex(
+    (row) =>
+      row.entry.id === commentId ||
+      row.replies.some((reply) => reply.id === commentId),
+  );
+}

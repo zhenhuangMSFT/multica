@@ -31,8 +31,14 @@ import { CommentCard } from "./comment-card";
 import { useLastViewedStore } from "@/data/stores/last-viewed-store";
 import { useTimelineSortStore } from "@/data/stores/timeline-sort-store";
 import { threadLatestActivityAt } from "@multica/core/issues/timeline-sort";
-import { coalesceTimeline } from "@/lib/timeline-coalesce";
-import { buildTimelineRows, type TimelineRow } from "@/lib/timeline-thread";
+import { coalesceTimelineRows } from "@/lib/timeline-coalesce";
+import {
+  buildTimelineRows,
+  collectTimelineItemIds,
+  countIncomingTimelineItems,
+  findTimelineRowIndexByCommentId,
+  type TimelineRow,
+} from "@/lib/timeline-thread";
 import { ImageSequenceProvider } from "@/lib/markdown/image-sequence";
 import { issueAttachmentsOptions } from "@/data/queries/issues";
 import { useWorkspaceStore } from "@/data/workspace-store";
@@ -56,6 +62,10 @@ interface Props {
    *  `highlightCommentId` but a fresh nonce, which re-triggers the
    *  scroll-and-flash effect (without this, identical props short-circuit). */
   highlightNonce?: string;
+  /** Locally accepted comment/reply id to scroll into view (in `latest_reply`
+   *  mode, replying to an older thread moves its row to the bottom). */
+  postedCommentId?: string | null;
+  onPostedCommentHandled?: () => void;
 }
 
 /** How long the flash stays "claimed" before we let a new highlight take
@@ -83,6 +93,8 @@ export function TimelineList({
   onRefresh,
   highlightCommentId,
   highlightNonce,
+  postedCommentId,
+  onPostedCommentHandled,
 }: Props) {
   // Top-level selection subscription gates the outer "tap-outside-to-dismiss"
   // Pressable below. When null, the Pressable stays disabled and every tap
@@ -93,14 +105,19 @@ export function TimelineList({
   const timelineSort = useTimelineSortStore((s) => s.sort);
   const toggleTimelineSort = useTimelineSortStore((s) => s.toggleSort);
 
-  // Server already returns ASC oldest-first. Pipeline:
-  //   1. coalesceTimeline → merge consecutive identical activities
-  //   2. buildTimelineRows → bundle replies into their root row and order
+  useEffect(() => {
+    useTimelineSortStore.getState().hydrate();
+  }, []);
+
+  // Server already returns ASC oldest-first. Pipeline (matches web order):
+  //   1. buildTimelineRows → bundle replies into their root row and order
   //      threads according to the user's sort preference (default: latest
   //      non-deleted reply at bottom).
+  //   2. coalesceTimelineRows → merge consecutive identical activities AFTER
+  //      ordering bundled rows so counts match web in both sort modes.
   const data = useMemo<TimelineRow[]>(() => {
     if (!entries) return [];
-    return buildTimelineRows(coalesceTimeline(entries), timelineSort);
+    return coalesceTimelineRows(buildTimelineRows(entries, timelineSort));
   }, [entries, timelineSort]);
 
   // Every image on this screen, in render order: the description first, then
@@ -175,24 +192,45 @@ export function TimelineList({
   }, [highlightCommentId, highlightNonce, data.length]);
 
   // ── New-comment-while-reading chip ────────────────────────────────────
-  // After landing, if WS appends new entries while the user is NOT at the
-  // bottom, surface a floating "↓ N new" chip instead of silently shifting
-  // content below the viewport. Tapping the chip scrolls to bottom and
-  // clears the counter; reaching the bottom by hand also clears it.
+  // Track settled entry and reply IDs rather than row count: replying to an
+  // existing thread can move its row without changing `data.length`. When a
+  // remote entry/reply arrives while the user is NOT at the bottom, surface a
+  // floating "↓ N new" chip instead of forcing a scroll.
   const [newCount, setNewCount] = useState(0);
   const isAtBottomRef = useRef(true);
-  const lastDataLenRef = useRef(0);
+  const seenIdsRef = useRef<Set<string> | null>(null);
+  const localAcceptedIdsRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
-    const grew = data.length > lastDataLenRef.current;
-    const diff = data.length - lastDataLenRef.current;
-    lastDataLenRef.current = data.length;
-    if (!grew) return;
-    // `isAtBottomRef` defaults to `true` so the initial 0→N load is treated
-    // as "user is already at the bottom" and the chip stays silent until a
-    // later WS append arrives while the user is scrolled up.
-    if (isAtBottomRef.current) return;
-    setNewCount((prev) => prev + diff);
-  }, [data.length]);
+    if (postedCommentId) {
+      localAcceptedIdsRef.current.add(postedCommentId);
+    }
+  }, [postedCommentId]);
+
+  useEffect(() => {
+    seenIdsRef.current = null;
+    localAcceptedIdsRef.current.clear();
+    setNewCount(0);
+  }, [issue.id]);
+
+  useEffect(() => {
+    const nextIds = collectTimelineItemIds(data);
+    if (seenIdsRef.current === null) {
+      if (nextIds.size > 0) {
+        seenIdsRef.current = nextIds;
+      }
+      return;
+    }
+    const incoming = countIncomingTimelineItems(
+      nextIds,
+      seenIdsRef.current,
+      localAcceptedIdsRef.current,
+    );
+    seenIdsRef.current = nextIds;
+    if (incoming > 0 && !isAtBottomRef.current) {
+      setNewCount((prev) => prev + incoming);
+    }
+  }, [data]);
 
   const handleScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -237,6 +275,28 @@ export function TimelineList({
     };
     return [...data.slice(0, anchorIdx), divider, ...data.slice(anchorIdx)];
   }, [data, dividerAnchorId]);
+
+  // Follow locally accepted comments/replies to their containing row (which
+  // moves to the bottom in `latest_reply` mode).
+  useEffect(() => {
+    if (!postedCommentId) return;
+    const index = findTimelineRowIndexByCommentId(
+      dataWithDivider,
+      postedCommentId,
+    );
+    if (index < 0) return;
+    if (index === dataWithDivider.length - 1) {
+      listRef.current?.scrollToEnd({ animated: true });
+      setNewCount(0);
+    } else {
+      listRef.current?.scrollToIndex({
+        index,
+        animated: true,
+        viewPosition: 1,
+      });
+    }
+    onPostedCommentHandled?.();
+  }, [postedCommentId, dataWithDivider, onPostedCommentHandled]);
 
   // Mark "scrolled past" once the divider row leaves the viewport — used
   // by the unmount effect below to decide whether to bump last-viewed.

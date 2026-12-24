@@ -19,7 +19,13 @@ import { useWorkspaceStore } from "@/data/workspace-store";
 import { MessageComposer } from "@/components/composer/message-composer";
 import { useT } from "@/lib/i18n";
 
-export function InlineCommentComposer({ issueId }: { issueId: string }) {
+export function InlineCommentComposer({
+  issueId,
+  onCommentAccepted,
+}: {
+  issueId: string;
+  onCommentAccepted?: (commentId: string) => void;
+}) {
   const createComment = useCreateComment(issueId);
   const { t } = useT("issues");
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
@@ -35,11 +41,14 @@ export function InlineCommentComposer({ issueId }: { issueId: string }) {
       attachmentIds: string[];
     }) => {
       try {
-        await createComment.mutateAsync({
+        const created = await createComment.mutateAsync({
           content,
           parentId: replyTarget?.commentId,
           attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
         });
+        if (created?.id) {
+          onCommentAccepted?.(created.id);
+        }
       } catch (err) {
         // Rethrow so MessageComposer's catch path restores text + chips.
         // The optimistic timeline row stays with its inline
@@ -47,7 +56,7 @@ export function InlineCommentComposer({ issueId }: { issueId: string }) {
         throw err;
       }
     },
-    [createComment, replyTarget?.commentId],
+    [createComment, replyTarget?.commentId, onCommentAccepted],
   );
 
   return (

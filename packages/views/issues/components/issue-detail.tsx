@@ -1602,6 +1602,9 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
     }
   }, [issue, issueLoading, onDelete]);
 
+  const activeIssueIdRef = useRef(id);
+  activeIssueIdRef.current = id;
+
   // Custom hooks — encapsulate timeline, reactions, subscribers
   const {
     timeline, loading: timelineLoading,
@@ -1611,6 +1614,22 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
   } = useIssueTimeline(id, user?.id, {
     recentWindowEnabled: lengthyNavigationEnabled,
   });
+
+  // Track successful local replies at the issue level rather than inside
+  // ReplyInput's onAccepted callback: the server broadcasts `comment:created`
+  // before the POST response returns, so in `latest_reply` mode Virtuoso can
+  // move and unmount the replying row before the POST promise settles.
+  const handleSubmitReply = useCallback(
+    async (...args: Parameters<typeof submitReply>) => {
+      const targetIssueId = id;
+      const commentId = await submitReply(...args);
+      if (commentId && activeIssueIdRef.current === targetIssueId) {
+        scrollToTimelineBottom(commentId);
+      }
+      return commentId;
+    },
+    [id, submitReply, scrollToTimelineBottom],
+  );
 
   const { data: commentTasks } = useQuery(issueTasksOptions(id));
   const enteringRunIds = useNewRunIds(id, commentTasks);
@@ -3231,8 +3250,8 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
           onExpand={() => toggleResolvedExpand(reply.id, true)} /> : <AgentRunComment run={item.run} entering={enteringRunIds.has(item.run.task.id)} standalone
           commentProps={reply ? {
             issueId: id, entry: reply, replies: timelineView.threadReplies.get(reply.id) ?? EMPTY_REPLIES,
-            currentUserId: user?.id, canModerate: canModerateComments, onReply: submitReply,
-            onReplyAccepted: scrollToTimelineBottom, onEdit: editComment, onDelete: deleteComment,
+            currentUserId: user?.id, canModerate: canModerateComments, onReply: handleSubmitReply,
+            onEdit: editComment, onDelete: deleteComment,
             onToggleReaction: handleToggleReaction, onCreateSubIssue: openCommentSubIssue,
             onResolveToggle: handleResolveToggle,
             onCopyLink: actions.copyCommentLink, onJumpToComment: jumpToComment,
@@ -3266,8 +3285,7 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
             replies={timelineView.threadReplies.get(item.id) ?? EMPTY_REPLIES}
             currentUserId={user?.id}
             canModerate={canModerateComments}
-            onReply={submitReply}
-            onReplyAccepted={scrollToTimelineBottom}
+            onReply={handleSubmitReply}
             onEdit={editComment}
             onDelete={deleteComment}
             onToggleReaction={handleToggleReaction}

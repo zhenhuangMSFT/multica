@@ -481,6 +481,9 @@ vi.mock("@multica/core/issues/stores", async () => ({
 // layout.
 const scrollIntoViewSpy = vi.hoisted(() => vi.fn());
 const scrollToIndexSpy = vi.hoisted(() => vi.fn());
+const virtuosoMockState = vi.hoisted(() => ({
+  visibleIndices: null as ReadonlySet<number> | null,
+}));
 
 vi.mock("react-virtuoso", () => ({
   Virtuoso: forwardRef(function MockVirtuoso(
@@ -500,9 +503,11 @@ vi.mock("react-virtuoso", () => ({
     }));
     return (
       <div data-testid="virtuoso-mock">
-        {data.map((item, i) => (
-          <div key={computeItemKey(i, item)}>{itemContent(i, item) as React.ReactElement}</div>
-        ))}
+        {data.map((item, i) =>
+          virtuosoMockState.visibleIndices && !virtuosoMockState.visibleIndices.has(i) ? null : (
+            <div key={computeItemKey(i, item)}>{itemContent(i, item) as React.ReactElement}</div>
+          ),
+        )}
       </div>
     );
   }),
@@ -513,6 +518,7 @@ vi.mock("react-virtuoso", () => ({
 beforeEach(() => {
   scrollIntoViewSpy.mockClear();
   scrollToIndexSpy.mockClear();
+  virtuosoMockState.visibleIndices = null;
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
     configurable: true,
     writable: true,
@@ -1915,6 +1921,110 @@ describe("IssueDetail (shared)", () => {
     expect(
       Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
+  });
+
+  it("follows a local reply when WS comment:created moves and unmounts ReplyInput before POST resolves", async () => {
+    const realtime = await import("@multica/core/realtime");
+    const useWSEventMock = vi.mocked(realtime.useWSEvent);
+    useWSEventMock.mockClear();
+
+    mockApiObj.listTimeline.mockResolvedValue([
+      {
+        type: "comment",
+        id: "thread-old",
+        actor_type: "member",
+        actor_id: "user-1",
+        content: "Older thread root",
+        parent_id: null,
+        created_at: "2026-01-01T10:00:00Z",
+        updated_at: "2026-01-01T10:00:00Z",
+        comment_type: "comment",
+        reactions: [],
+        attachments: [],
+      },
+      {
+        type: "comment",
+        id: "thread-newer",
+        actor_type: "member",
+        actor_id: "user-1",
+        content: "Newer thread root",
+        parent_id: null,
+        created_at: "2026-01-01T11:00:00Z",
+        updated_at: "2026-01-01T11:00:00Z",
+        comment_type: "comment",
+        reactions: [],
+        attachments: [],
+      },
+    ]);
+
+    let resolveCreate!: (value: any) => void;
+    mockApiObj.createComment.mockReturnValue(
+      new Promise((resolve) => {
+        resolveCreate = resolve;
+      }),
+    );
+
+    // Simulate a scrolled-up Virtuoso viewport that only mounts index 0.
+    virtuosoMockState.visibleIndices = new Set([0]);
+    renderIssueDetail();
+
+    await screen.findByText("Older thread root");
+    expect(screen.queryByText("Newer thread root")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Leave a reply..." }));
+    const replyEditor = await screen.findByPlaceholderText("Leave a reply...");
+    fireEvent.change(replyEditor, { target: { value: "WS arrives first" } });
+    const replyBox = replyEditor.closest<HTMLElement>(".relative.min-w-0.flex-1.flex.flex-col")!;
+    fireEvent.click(within(replyBox).getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(mockApiObj.createComment).toHaveBeenCalledTimes(1);
+    });
+
+    // Server broadcasts comment:created before the POST response resolves.
+    const createdComment = {
+      id: "reply-ws-first",
+      issue_id: "issue-1",
+      content: "WS arrives first",
+      author_type: "member",
+      author_id: "user-1",
+      parent_id: "thread-old",
+      type: "comment",
+      created_at: "2026-01-01T12:00:00Z",
+      updated_at: "2026-01-01T12:00:00Z",
+    };
+    const wsCreatedHandlers = useWSEventMock.mock.calls
+      .filter(([event]) => event === "comment:created")
+      .map(([, handler]) => handler as (payload: unknown) => void);
+    expect(wsCreatedHandlers.length).toBeGreaterThan(0);
+
+    act(() => {
+      for (const handler of wsCreatedHandlers) {
+        handler({ issue_id: "issue-1", comment: createdComment });
+      }
+    });
+
+    // Moving thread-old to index 1 unmounts it (and its ReplyInput) from our
+    // index-0 Virtuoso window before the POST resolves.
+    await waitFor(() => {
+      expect(screen.queryByText("Older thread root")).toBeNull();
+    });
+    expect(screen.getByText("Newer thread root")).toBeInTheDocument();
+    expect(scrollToIndexSpy).not.toHaveBeenCalled();
+
+    // Now the delayed POST resolves: IssueDetail must still follow thread-old
+    // to its new bottom index (1) even though ReplyInput is gone.
+    act(() => {
+      resolveCreate(createdComment);
+    });
+
+    await waitFor(() => {
+      expect(scrollToIndexSpy).toHaveBeenCalledWith({
+        index: 1,
+        align: "end",
+        offset: 0,
+      });
+    });
   });
 
   // Comment cards are memoized so page state that has nothing to do with the
