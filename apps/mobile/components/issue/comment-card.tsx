@@ -46,6 +46,7 @@ import { Markdown } from "@/lib/markdown";
 import { CommentAttachmentList } from "@/components/issue/comment-attachment-list";
 import {
   discardFailedComment,
+  retryFailedComment,
   useCreateComment,
   useToggleCommentReaction,
 } from "@/data/mutations/issues";
@@ -482,25 +483,24 @@ function CommentBody({
 
   const handleRetry = useCallback(() => {
     if (!failed || !wsId) return;
-    // Remove the stale optimistic + failed marker BEFORE re-firing so the
-    // mutation's own optimistic insert lands on a clean slate instead of
-    // creating a duplicate row. The new attempt mints a fresh optimistic id.
-    discardFailedComment(qc, wsId, issueId, entry.id);
-    createComment.mutate(
-      {
-        content: failed.content,
-        parentId: failed.parentId,
-        attachmentIds: failed.attachmentIds,
-      },
-      {
-        onSuccess: (created) => {
-          if (created?.id) {
-            onCommentAccepted?.(created.id);
-          }
-        },
-      },
+    void retryFailedComment(
+      qc,
+      wsId,
+      issueId,
+      entry.id,
+      failed,
+      createComment.mutateAsync,
+      onCommentAccepted,
     );
-  }, [failed, qc, wsId, issueId, entry.id, createComment, onCommentAccepted]);
+  }, [
+    failed,
+    qc,
+    wsId,
+    issueId,
+    entry.id,
+    createComment.mutateAsync,
+    onCommentAccepted,
+  ]);
 
   const handleDiscard = useCallback(() => {
     if (!wsId) return;
