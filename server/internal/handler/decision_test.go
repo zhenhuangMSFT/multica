@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -1090,6 +1092,93 @@ func TestDecisionHelpDecideBlockedDispatchAllowsReselection(t *testing.T) {
 	})).Want(http.StatusOK).JSON(&retryResp)
 	if retryResp.ReviewState != "pending" || retryResp.ReviewerAgentID != boundReviewer {
 		t.Fatalf("expected reselection to succeed, got %+v", retryResp)
+	}
+}
+
+type afterFirstCommitTxStarter struct {
+	base     txStarter
+	once     sync.Once
+	onCommit func()
+}
+
+func (s *afterFirstCommitTxStarter) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := s.base.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &afterFirstCommitTx{Tx: tx, starter: s}, nil
+}
+
+type afterFirstCommitTx struct {
+	pgx.Tx
+	starter *afterFirstCommitTxStarter
+}
+
+func (t *afterFirstCommitTx) Commit(ctx context.Context) error {
+	if err := t.Tx.Commit(ctx); err != nil {
+		return err
+	}
+	t.starter.once.Do(t.starter.onCommit)
+	return nil
+}
+
+func TestDecisionHelpDecidePostCommitCancelMarksFailedAndAllowsReselection(t *testing.T) {
+	requester := createHandlerTestAgent(t, "Cancel Dispatch Requester", nil)
+	unboundReviewer := dbfx.Agent(t, "Cancel Unbound Reviewer", "")
+	boundReviewer := createHandlerTestAgent(t, "Cancel Bound Reviewer", nil)
+	issueID := createCommentTriggerPreviewIssue(t, "Post-commit cancel reviewer dispatch", "agent", requester)
+
+	createReq := decisionRequest(http.MethodPost, issueID, "", map[string]string{
+		"owner_id": testUserID,
+		"question": "Proceed?",
+		"kind":     "go_nogo",
+	})
+	createReq.Header.Set("X-Actor-Source", "task_token")
+	createReq.Header.Set("X-Agent-ID", requester)
+	var created DecisionResponse
+	testutil.Call(t, testHandler.CreateIssueDecision, createReq).Want(http.StatusCreated).JSON(&created)
+
+	req := decisionRequest(http.MethodPost, issueID, "/help-decide", map[string]string{
+		"decision_id": created.ID, "reviewer_agent_id": unboundReviewer,
+	})
+	reqCtx, cancelReq := context.WithCancel(req.Context())
+	defer cancelReq()
+	h := *testHandler
+	h.TxStarter = &afterFirstCommitTxStarter{
+		base:     testHandler.TxStarter,
+		onCommit: cancelReq,
+	}
+
+	var resp DecisionResponse
+	testutil.Call(t, h.RequestDecisionHelp, req.WithContext(reqCtx)).Want(http.StatusOK).JSON(&resp)
+	if reqCtx.Err() != context.Canceled {
+		t.Fatalf("expected request context to be canceled after commit, got %v", reqCtx.Err())
+	}
+	if resp.ReviewState != "failed" {
+		t.Fatalf("expected response review_state=failed, got %+v", resp)
+	}
+
+	issue, err := testHandler.Queries.GetIssue(t.Context(), parseUUID(issueID))
+	if err != nil {
+		t.Fatalf("get issue: %v", err)
+	}
+	if got := parseIssueMetadata(issue.Metadata)["decision.review_state"]; got != "failed" {
+		t.Fatalf("expected persisted decision.review_state=failed, got %q", got)
+	}
+	var taskCount int
+	if err := testPool.QueryRow(t.Context(), `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, issueID).Scan(&taskCount); err != nil {
+		t.Fatalf("count tasks: %v", err)
+	}
+	if taskCount != 0 {
+		t.Fatalf("expected no queued tasks for unbound reviewer, got %d", taskCount)
+	}
+
+	var retryResp DecisionResponse
+	testutil.Call(t, testHandler.RequestDecisionHelp, decisionRequest(http.MethodPost, issueID, "/help-decide", map[string]string{
+		"decision_id": created.ID, "reviewer_agent_id": boundReviewer,
+	})).Want(http.StatusOK).JSON(&retryResp)
+	if retryResp.ReviewState != "pending" || retryResp.ReviewerAgentID != boundReviewer {
+		t.Fatalf("expected reselection after post-commit cancel to succeed, got %+v", retryResp)
 	}
 }
 

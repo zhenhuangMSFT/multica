@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -818,14 +819,18 @@ func (h *Handler) RequestDecisionHelp(w http.ResponseWriter, r *http.Request) {
 		"issue_status":   issue.Status,
 		"issue_revision": revision,
 	})
-	outcomes := h.triggerTasksForComment(r.Context(), issue, reviewComment, nil, "member", userID, userID, nil, nil)
+	dispatchCtx, cancelDispatch := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+	defer cancelDispatch()
+	outcomes := h.triggerTasksForComment(dispatchCtx, issue, reviewComment, nil, "member", userID, userID, nil, nil)
 	if !reviewerDispatchAccepted(outcomes, reviewerID) {
 		failPatch, marshalErr := json.Marshal(map[string]string{
 			"decision.review_state": "failed",
 		})
 		if marshalErr == nil {
-			failedRow, failErr := wakeupWrite(h, r, func(q *db.Queries) (db.FailIssueDecisionReviewRow, error) {
-				return q.FailIssueDecisionReview(r.Context(), db.FailIssueDecisionReviewParams{
+			cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancelCleanup()
+			failedRow, failErr := wakeupWrite(h, r.WithContext(cleanupCtx), func(q *db.Queries) (db.FailIssueDecisionReviewRow, error) {
+				return q.FailIssueDecisionReview(cleanupCtx, db.FailIssueDecisionReviewParams{
 					ID:          issue.ID,
 					WorkspaceID: issue.WorkspaceID,
 					DecisionID:  req.DecisionID,
