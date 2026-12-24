@@ -1,5 +1,5 @@
 import type { ZodType } from "zod";
-import { DecisionSchema, DecisionPageSchema, type Decision, type DecisionPage, type DecisionState, type RequestDecision, type AnswerDecision, type DismissDecision, type WithdrawDecision } from "../decisions/schema";
+import { DecisionSchema, DecisionPageSchema, type Decision, type DecisionPage, type DecisionState, type RequestDecision, type AnswerDecision, type DismissDecision, type WithdrawDecision, type HelpDecideDecision } from "../decisions/schema";
 import type { IssueWakeup, IssueWakeupInput, IssueWakeupSummaryRow, PausedWakeup, SystemWakeup, WakeupRun, WorkspaceSystemWakeup } from "../types/issue-wakeup";
 import type { WorkspaceWakeupPage, WorkspaceWakeupFilters } from "../types/issue-wakeup";
 import { WorkspaceWakeupPageSchema, IssueWakeupSchema, IssueWakeupSummaryRowSchema, PausedWakeupSchema, SystemWakeupSchema, WakeupRunSchema, WorkspaceSystemWakeupSchema } from "./schemas";
@@ -785,7 +785,7 @@ export class ApiClient {
     const raw = await this.fetch<unknown>(`/api/issues/${encodeURIComponent(data.issueId)}/decision`, {
       method: "POST",
       body: JSON.stringify({ owner_id: data.ownerId, question: data.question, kind: data.kind, options: data.options,
-        context: data.context, recommendation: data.recommendation, consequences: data.consequences }),
+        context: data.context, recommendation: data.recommendation, recommended_choice: data.recommendedChoice, consequences: data.consequences }),
     });
     const parsed = parseWithFallback(raw, DecisionSchema.nullable(), null, { endpoint: "POST /api/issues/{id}/decision" });
     if (!parsed) throw new Error("Decision request was sent but its response could not be verified. Refresh before retrying.");
@@ -819,6 +819,20 @@ export class ApiClient {
     });
     const parsed = parseWithFallback(raw, DecisionSchema.nullable(), null, { endpoint: "POST /api/issues/{id}/decision/withdraw" });
     if (!parsed) throw new Error("Decision withdrawal was sent but could not be verified. Refresh before retrying.");
+    return parsed;
+  }
+
+  async helpDecideDecision(data: HelpDecideDecision): Promise<Decision> {
+    const raw = await this.fetch<unknown>(`/api/issues/${encodeURIComponent(data.issueId)}/decision/help-decide`, {
+      method: "POST",
+      body: JSON.stringify({
+        decision_id: data.decisionId,
+        reviewer_agent_id: data.reviewerAgentId,
+        note: data.note,
+      }),
+    });
+    const parsed = parseWithFallback(raw, DecisionSchema.nullable(), null, { endpoint: "POST /api/issues/{id}/decision/help-decide" });
+    if (!parsed) throw new Error("Decision review request was sent but could not be verified. Refresh before retrying.");
     return parsed;
   }
 

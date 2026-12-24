@@ -18,7 +18,7 @@ UPDATE issue SET metadata = metadata || $1::jsonb,
 WHERE id = $2 AND workspace_id = $3
   AND metadata ->> 'decision.id' = $4::text
   AND metadata ->> 'decision.state' = 'pending'
-RETURNING id, workspace_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, parent_issue_id, acceptance_criteria, context_refs, position, due_date, created_at, updated_at, number, project_id, origin_type, origin_id, first_executed_at, start_date, metadata, stage, properties, revision, last_activity_at, triage_state, duplicate_of_issue_id
+RETURNING id, workspace_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, parent_issue_id, acceptance_criteria, context_refs, position, due_date, created_at, updated_at, number, project_id, origin_type, origin_id, first_executed_at, start_date, metadata, stage, properties, revision, last_activity_at, triage_state, duplicate_of_issue_id, thinking_level
 `
 
 type CloseIssueDecisionParams struct {
@@ -67,6 +67,75 @@ func (q *Queries) CloseIssueDecision(ctx context.Context, arg CloseIssueDecision
 		&i.LastActivityAt,
 		&i.TriageState,
 		&i.DuplicateOfIssueID,
+		&i.ThinkingLevel,
+	)
+	return i, err
+}
+
+const completeIssueDecisionReview = `-- name: CompleteIssueDecisionReview :one
+UPDATE issue SET metadata = metadata || $1::jsonb,
+  revision = revision + 1, updated_at = now(),
+  last_activity_at = GREATEST(COALESCE(last_activity_at, updated_at), now())
+WHERE id = $2 AND workspace_id = $3
+  AND metadata ->> 'decision.id' = $4::text
+  AND metadata ->> 'decision.state' = 'pending'
+  AND metadata ->> 'decision.review_state' = 'pending'
+  AND metadata ->> 'decision.reviewer_agent_id' = $5::text
+  AND metadata ->> 'decision.review_id' = $6::text
+RETURNING id, workspace_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, parent_issue_id, acceptance_criteria, context_refs, position, due_date, created_at, updated_at, number, project_id, origin_type, origin_id, first_executed_at, start_date, metadata, stage, properties, revision, last_activity_at, triage_state, duplicate_of_issue_id, thinking_level
+`
+
+type CompleteIssueDecisionReviewParams struct {
+	Patch           []byte      `json:"patch"`
+	ID              pgtype.UUID `json:"id"`
+	WorkspaceID     pgtype.UUID `json:"workspace_id"`
+	DecisionID      string      `json:"decision_id"`
+	ReviewerAgentID string      `json:"reviewer_agent_id"`
+	ReviewID        string      `json:"review_id"`
+}
+
+func (q *Queries) CompleteIssueDecisionReview(ctx context.Context, arg CompleteIssueDecisionReviewParams) (Issue, error) {
+	row := q.db.QueryRow(ctx, completeIssueDecisionReview,
+		arg.Patch,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.DecisionID,
+		arg.ReviewerAgentID,
+		arg.ReviewID,
+	)
+	var i Issue
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Title,
+		&i.Description,
+		&i.Status,
+		&i.Priority,
+		&i.AssigneeType,
+		&i.AssigneeID,
+		&i.CreatorType,
+		&i.CreatorID,
+		&i.ParentIssueID,
+		&i.AcceptanceCriteria,
+		&i.ContextRefs,
+		&i.Position,
+		&i.DueDate,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Number,
+		&i.ProjectID,
+		&i.OriginType,
+		&i.OriginID,
+		&i.FirstExecutedAt,
+		&i.StartDate,
+		&i.Metadata,
+		&i.Stage,
+		&i.Properties,
+		&i.Revision,
+		&i.LastActivityAt,
+		&i.TriageState,
+		&i.DuplicateOfIssueID,
+		&i.ThinkingLevel,
 	)
 	return i, err
 }
@@ -107,6 +176,44 @@ func (q *Queries) CreateIssueDecision(ctx context.Context, arg CreateIssueDecisi
 		arg.PreviousID,
 	)
 	var i CreateIssueDecisionRow
+	err := row.Scan(&i.Metadata, &i.Revision)
+	return i, err
+}
+
+const failIssueDecisionReview = `-- name: FailIssueDecisionReview :one
+UPDATE issue SET metadata = metadata || $1::jsonb,
+  revision = revision + 1, updated_at = now(),
+  last_activity_at = GREATEST(COALESCE(last_activity_at, updated_at), now())
+WHERE id = $2 AND workspace_id = $3
+  AND metadata ->> 'decision.id' = $4::text
+  AND metadata ->> 'decision.state' = 'pending'
+  AND metadata ->> 'decision.review_state' = 'pending'
+  AND metadata ->> 'decision.review_id' = $5::text
+RETURNING metadata, revision
+`
+
+type FailIssueDecisionReviewParams struct {
+	Patch       []byte      `json:"patch"`
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	DecisionID  string      `json:"decision_id"`
+	ReviewID    string      `json:"review_id"`
+}
+
+type FailIssueDecisionReviewRow struct {
+	Metadata []byte `json:"metadata"`
+	Revision int64  `json:"revision"`
+}
+
+func (q *Queries) FailIssueDecisionReview(ctx context.Context, arg FailIssueDecisionReviewParams) (FailIssueDecisionReviewRow, error) {
+	row := q.db.QueryRow(ctx, failIssueDecisionReview,
+		arg.Patch,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.DecisionID,
+		arg.ReviewID,
+	)
+	var i FailIssueDecisionReviewRow
 	err := row.Scan(&i.Metadata, &i.Revision)
 	return i, err
 }
@@ -322,6 +429,45 @@ func (q *Queries) RespondToIssueDecision(ctx context.Context, arg RespondToIssue
 		arg.OwnerID,
 	)
 	var i RespondToIssueDecisionRow
+	err := row.Scan(&i.Metadata, &i.Revision)
+	return i, err
+}
+
+const startIssueDecisionReview = `-- name: StartIssueDecisionReview :one
+UPDATE issue SET metadata = metadata || $1::jsonb,
+  revision = revision + 1, updated_at = now(),
+  last_activity_at = GREATEST(COALESCE(last_activity_at, updated_at), now())
+WHERE id = $2 AND workspace_id = $3
+  AND metadata ->> 'decision.id' = $4::text
+  AND metadata ->> 'decision.owner_id' = $5::text
+  AND metadata ->> 'decision.state' = 'pending'
+  AND COALESCE(metadata ->> 'decision.review_state', '') <> 'pending'
+  AND (SELECT count(*) FROM jsonb_object_keys(metadata || $1::jsonb)) <= 50
+RETURNING metadata, revision
+`
+
+type StartIssueDecisionReviewParams struct {
+	Patch       []byte      `json:"patch"`
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	DecisionID  string      `json:"decision_id"`
+	OwnerID     string      `json:"owner_id"`
+}
+
+type StartIssueDecisionReviewRow struct {
+	Metadata []byte `json:"metadata"`
+	Revision int64  `json:"revision"`
+}
+
+func (q *Queries) StartIssueDecisionReview(ctx context.Context, arg StartIssueDecisionReviewParams) (StartIssueDecisionReviewRow, error) {
+	row := q.db.QueryRow(ctx, startIssueDecisionReview,
+		arg.Patch,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.DecisionID,
+		arg.OwnerID,
+	)
+	var i StartIssueDecisionReviewRow
 	err := row.Scan(&i.Metadata, &i.Revision)
 	return i, err
 }

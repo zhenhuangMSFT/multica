@@ -71,10 +71,15 @@ func FormatDecisionReceipt(metadata map[string]any, requestedBy string) (string,
 				answer = "No-go"
 			}
 		}
+		attribution := "Answered by member `" + text("owner_id") + "` at " + text("responded_at") + "."
+		if closedBy := text("closed_by"); strings.HasPrefix(closedBy, "consensus:") {
+			reviewerID := strings.TrimPrefix(closedBy, "consensus:")
+			attribution = "Answered by delegated agent consensus (owner `" + text("owner_id") + "`, reviewer agent `" + reviewerID + "`) at " + text("responded_at") + "."
+		}
 		content := header + "## Decision answered\n\n" +
 			quote(text("question")) + "\n\n**Answer:**\n\n" + quote(answer) +
 			"\n\n**Note:**\n\n" + quote(text("note")) +
-			"\n\nAnswered by member `" + text("owner_id") + "` at " + text("responded_at") + "."
+			"\n\n" + attribution
 		if strings.HasPrefix(requestedBy, "agent:") {
 			agentID := strings.TrimPrefix(requestedBy, "agent:")
 			if _, err := util.ParseUUID(agentID); err != nil {
@@ -151,4 +156,106 @@ func ClosePendingDecisionForClosedIssue(ctx context.Context, q *db.Queries, issu
 		}
 	}
 	return updated, true, nil
+}
+
+func quoteDecisionText(raw string) string {
+	raw = strings.ReplaceAll(raw, "mention://", "mention&#58;//")
+	return "> " + strings.ReplaceAll(raw, "\n", "\n> ")
+}
+
+func formatDecisionChoiceValue(kind, value string) string {
+	if kind == "go_nogo" {
+		if value == "go" {
+			return "Go"
+		}
+		if value == "no_go" {
+			return "No-go"
+		}
+	}
+	return value
+}
+
+func writeDecisionRecommendation(b *strings.Builder, kind, recommendedChoice, recommendation string) {
+	choice := formatDecisionChoiceValue(kind, recommendedChoice)
+	if choice == "" && recommendation == "" {
+		return
+	}
+	b.WriteString("\n\n**Requesting agent's recommendation:**\n\n")
+	if choice != "" {
+		b.WriteString(quoteDecisionText(choice))
+		if recommendation != "" && !strings.EqualFold(strings.TrimSpace(recommendation), choice) && !strings.EqualFold(strings.TrimSpace(recommendation), recommendedChoice) {
+			b.WriteString("\n\n")
+			b.WriteString(quoteDecisionText(recommendation))
+		}
+		return
+	}
+	b.WriteString(quoteDecisionText(recommendation))
+}
+
+// FormatDecisionHelpRequestComment renders the system comment that dispatches
+// an independent reviewer agent when the decision owner clicks "Help me decide".
+func FormatDecisionHelpRequestComment(issueID string, metadata map[string]any, reviewerAgentID, ownerNote string) string {
+	text := func(key string) string {
+		value, _ := metadata["decision."+key].(string)
+		return value
+	}
+	var b strings.Builder
+	b.WriteString("## Decision review requested\n\n")
+	b.WriteString("[Reviewer agent](mention://agent/")
+	b.WriteString(reviewerAgentID)
+	b.WriteString(") The decision owner asked for an independent second opinion on this pending decision.\n\n")
+	b.WriteString("**Question:**\n\n")
+	b.WriteString(quoteDecisionText(text("question")))
+	if kind := text("kind"); kind == "choice" && text("options") != "" {
+		b.WriteString("\n\n**Options:**\n")
+		for _, opt := range strings.Split(text("options"), "\n") {
+			b.WriteString("\n- ")
+			b.WriteString(strings.ReplaceAll(opt, "mention://", "mention&#58;//"))
+		}
+	}
+	writeDecisionRecommendation(&b, text("kind"), text("recommended_choice"), text("recommendation"))
+	if ownerNote != "" {
+		b.WriteString("\n\n**Owner note:**\n\n")
+		b.WriteString(quoteDecisionText(ownerNote))
+	}
+	b.WriteString("\n\nReview the issue context and submit your independent verdict with:\n\n```bash\nmultica issue decision review ")
+	b.WriteString(issueID)
+	b.WriteString(" --decision-id ")
+	b.WriteString(text("id"))
+	b.WriteString(" --review-id ")
+	b.WriteString(text("review_id"))
+	b.WriteString(" --choice \"<your-choice>\" --reasoning \"<concise-reasoning>\"\n```\n\n")
+	b.WriteString("If your choice matches the requesting agent's explicit recommendation, the decision will auto-resolve and resume the requesting agent. If it differs, it will return to the owner with both positions to trade off.")
+	return b.String()
+}
+
+// FormatDecisionDisagreementComment renders the system comment posted when the
+// reviewer agent's choice differs from (or cannot be auto-matched to) the
+// requesting agent's recommendation, pulling the owner back in for tradeoff.
+func FormatDecisionDisagreementComment(metadata map[string]any, reviewerAgentID string) string {
+	text := func(key string) string {
+		value, _ := metadata["decision."+key].(string)
+		return value
+	}
+	choice := formatDecisionChoiceValue(text("kind"), text("reviewer_choice"))
+	var b strings.Builder
+	if text("review_state") == "disagreed" {
+		b.WriteString("## Decision review: agents disagreed\n\n")
+	} else {
+		b.WriteString("## Decision review completed\n\n")
+	}
+	b.WriteString(quoteDecisionText(text("question")))
+	writeDecisionRecommendation(&b, text("kind"), text("recommended_choice"), text("recommendation"))
+	b.WriteString("\n\n**Reviewer agent (`")
+	b.WriteString(reviewerAgentID)
+	b.WriteString("`) choice:**\n\n")
+	b.WriteString(quoteDecisionText(choice))
+	if note := text("reviewer_note"); note != "" {
+		b.WriteString("\n\n**Reviewer reasoning:**\n\n")
+		b.WriteString(quoteDecisionText(note))
+	}
+	b.WriteString("\n\n[Decision owner](mention://member/")
+	b.WriteString(text("owner_id"))
+	b.WriteString(") The decision remains pending for your final choice.")
+	return b.String()
 }

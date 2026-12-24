@@ -2066,6 +2066,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/decision", h.CreateIssueDecision)
 					r.With(handler.RequireHumanActor).Post("/decision/respond", h.RespondToIssueDecision)
 					r.With(handler.RequireHumanActor).Post("/decision/dismiss", h.DismissIssueDecision)
+					r.With(handler.RequireHumanActor).Post("/decision/help-decide", h.RequestDecisionHelp)
+					r.Post("/decision/review", h.SubmitDecisionReview)
 					r.Post("/decision/withdraw", h.WithdrawIssueDecision)
 					r.Put("/metadata/{key}", h.SetIssueMetadataKey)
 					r.Delete("/metadata/{key}", h.DeleteIssueMetadataKey)

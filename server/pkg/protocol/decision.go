@@ -35,3 +35,49 @@ func NormalizeDecisionOptions(kind string, options []string) ([]string, error) {
 	}
 	return labels, nil
 }
+
+// NormalizeDecisionRecommendedChoice validates an optional structured choice
+// paired with a decision request so agent-review consensus can compare exact
+// choices without fragile prose matching.
+func NormalizeDecisionRecommendedChoice(kind string, options []string, choice string) (string, error) {
+	trimmed := strings.TrimSpace(choice)
+	if trimmed == "" {
+		return "", nil
+	}
+	switch kind {
+	case "go_nogo":
+		switch strings.ToLower(trimmed) {
+		case "go":
+			return "go", nil
+		case "no_go", "no-go", "no go":
+			return "no_go", nil
+		default:
+			return "", errors.New("recommended_choice for go_nogo must be go or no_go")
+		}
+	case "choice":
+		for _, option := range options {
+			if strings.EqualFold(option, trimmed) {
+				return option, nil
+			}
+		}
+		return "", errors.New("recommended_choice must match one of the listed options")
+	case "input":
+		return "", errors.New("recommended_choice is not supported for input decisions")
+	default:
+		return "", errors.New("kind must be go_nogo, input or choice")
+	}
+}
+
+// ResolveRecommendedChoice returns the canonical recommended choice for
+// deterministic consensus comparison, or "" if no explicit unambiguous choice
+// exists. Free-form prose with commentary stays advisory to avoid false
+// consensus (e.g. "Go is unsafe; choose no-go" must never match "go").
+func ResolveRecommendedChoice(kind string, options []string, recommendedChoice, recommendation string) string {
+	if normalized, err := NormalizeDecisionRecommendedChoice(kind, options, recommendedChoice); err == nil && normalized != "" {
+		return normalized
+	}
+	if normalized, err := NormalizeDecisionRecommendedChoice(kind, options, recommendation); err == nil && normalized != "" {
+		return normalized
+	}
+	return ""
+}

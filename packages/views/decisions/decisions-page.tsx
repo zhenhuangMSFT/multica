@@ -1,13 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useAuthStore } from "@multica/core/auth";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
-import { decisionListOptions, useAnswerDecision, useDismissDecision, useRequestDecision } from "@multica/core/decisions/queries";
+import { decisionListOptions, useAnswerDecision, useDismissDecision, useHelpDecideDecision, useRequestDecision } from "@multica/core/decisions/queries";
 import { DecisionSchema, type Decision, type DecisionKind, type DecisionState } from "@multica/core/decisions/schema";
-import type { Issue } from "@multica/core/types";
+import { agentListOptions } from "@multica/core/workspace/queries";
+import type { Agent, Issue } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
 import { Input } from "@multica/ui/components/ui/input";
 import { Textarea } from "@multica/ui/components/ui/textarea";
@@ -15,21 +16,68 @@ import { AppLink } from "../navigation";
 import { useT } from "../i18n";
 import { PAGE_GUTTER, PageHeader } from "../layout/page-header";
 
-function DecisionCard({ decision, onResolved, inline = false }: { decision: Decision; onResolved: (decision: Decision) => void; inline?: boolean }) {
+function formatDecisionChoice(decision: Decision, value: string, goLabel: string, noGoLabel: string): string {
+  if (decision.kind === "go_nogo") {
+    if (value === "go") return goLabel;
+    if (value === "no_go") return noGoLabel;
+  }
+  return value;
+}
+
+function DecisionCard({ decision, agents = [], onResolved, inline = false }: { decision: Decision; agents?: Agent[]; onResolved: (decision: Decision) => void; inline?: boolean }) {
   const { t } = useT("inbox");
   const paths = useWorkspacePaths();
   const answerMutation = useAnswerDecision();
   const dismissMutation = useDismissDecision();
+  const helpDecideMutation = useHelpDecideDecision();
   const [answer, setAnswer] = useState("");
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
   const [note, setNote] = useState("");
+  const [showHelpPicker, setShowHelpPicker] = useState(false);
+  const [reviewerAgentId, setReviewerAgentId] = useState("");
+  const [reviewerGuidance, setReviewerGuidance] = useState("");
+  const [lastHelpResult, setLastHelpResult] = useState<Decision | null>(null);
   const pending = decision.state === "pending";
   const choices = decision.kind === "choice" ? decision.options : undefined;
   const writeIn = !!choices && selectedOption === "";
   const response = choices && !writeIn ? selectedOption : answer.trim();
   const knownKind = decision.kind === "go_nogo" || decision.kind === "input" || !!choices;
-  const busy = answerMutation.isPending || dismissMutation.isPending;
-  const activeError = answerMutation.error ?? dismissMutation.error;
+  const busy = answerMutation.isPending || dismissMutation.isPending || helpDecideMutation.isPending;
+  const activeError = answerMutation.error ?? dismissMutation.error ?? helpDecideMutation.error;
+  const eligibleReviewers = agents.filter(
+    (agent) => !agent.archived_at && decision.requested_by !== `agent:${agent.id}`,
+  );
+  const selectedReviewerId = reviewerAgentId || eligibleReviewers[0]?.id || "";
+  const reviewerName = (id: string) => agents.find((agent) => agent.id === id)?.name || id;
+  const goLabel = t(($) => $.decisions.go);
+  const noGoLabel = t(($) => $.decisions.no_go);
+  const recommendedChoiceLabel = decision.recommended_choice
+    ? formatDecisionChoice(decision, decision.recommended_choice, goLabel, noGoLabel)
+    : "";
+  const showRecommendationRationale = !!decision.recommendation &&
+    decision.recommendation.trim().toLowerCase() !== recommendedChoiceLabel.toLowerCase() &&
+    decision.recommendation.trim().toLowerCase() !== decision.recommended_choice.toLowerCase();
+  const hasRecommendation = !!recommendedChoiceLabel || !!decision.recommendation;
+
+  const recentHelp = lastHelpResult && lastHelpResult.id === decision.id ? lastHelpResult : null;
+  const liveHasOutcome = decision.review_state === "disagreed" || decision.review_state === "reviewed";
+  const liveReviewPending = decision.review_state === "pending";
+  const liveReviewFailed = decision.review_state === "failed";
+  const recentHelpAccepted = !!recentHelp &&
+    recentHelp.review_state === "pending" &&
+    !!recentHelp.trigger_outcomes?.some(
+      (outcome) => outcome.target_type === "agent" &&
+        outcome.target_id === recentHelp.reviewer_agent_id &&
+        ["queued", "coalesced", "deferred"].includes(outcome.status),
+    );
+  const recentHelpFailed = !!recentHelp && !liveHasOutcome && !liveReviewPending &&
+    (recentHelp.review_state === "failed" || !recentHelpAccepted);
+  const reviewPending = liveReviewPending || (!liveHasOutcome && !liveReviewFailed && recentHelpAccepted);
+  const reviewFailed = liveReviewFailed || recentHelpFailed;
+  const activeReviewerId = (liveReviewPending || liveReviewFailed || liveHasOutcome)
+    ? decision.reviewer_agent_id
+    : (recentHelp?.reviewer_agent_id || decision.reviewer_agent_id);
+  const hasReviewOutcome = liveHasOutcome;
 
   function submit(value: string) {
     if (busy || !knownKind || !value || (choices && !writeIn && !choices.includes(value))) return;
@@ -46,6 +94,30 @@ function DecisionCard({ decision, onResolved, inline = false }: { decision: Deci
     }, { onSuccess: onResolved });
   }
 
+  function requestHelp() {
+    if (busy || !selectedReviewerId) return;
+    helpDecideMutation.mutate({
+      issueId: decision.issue_id,
+      decisionId: decision.id,
+      reviewerAgentId: selectedReviewerId,
+      note: reviewerGuidance.trim(),
+    }, {
+      onSuccess: (updated) => {
+        setLastHelpResult(updated);
+        const accepted = updated.review_state === "pending" &&
+          !!updated.trigger_outcomes?.some(
+            (outcome) => outcome.target_type === "agent" &&
+              outcome.target_id === updated.reviewer_agent_id &&
+              ["queued", "coalesced", "deferred"].includes(outcome.status),
+          );
+        if (accepted) {
+          setShowHelpPicker(false);
+          setReviewerGuidance("");
+        }
+      },
+    });
+  }
+
   const staleDetail = decision.stale_reason === "owner_commented_and_issue_progressed"
     ? t(($) => $.decisions.stale_both)
     : decision.stale_reason === "issue_progressed"
@@ -56,7 +128,9 @@ function DecisionCard({ decision, onResolved, inline = false }: { decision: Deci
     ? t(($) => $.decisions.dismissed)
     : decision.state === "withdrawn"
       ? t(($) => $.decisions.withdrawn)
-      : t(($) => $.decisions.answered);
+      : decision.closed_by.startsWith("consensus:")
+        ? t(($) => $.decisions.answered_consensus)
+        : t(($) => $.decisions.answered);
 
   return (
     <article className="min-w-0 rounded-lg border p-4">
@@ -66,7 +140,14 @@ function DecisionCard({ decision, onResolved, inline = false }: { decision: Deci
       <h2 className="mt-2 whitespace-pre-wrap break-words text-body font-medium">{decision.question}</h2>
       <div className="mt-2 space-y-2 whitespace-pre-wrap break-words text-caption text-muted-foreground">
         {decision.context && <p>{decision.context}</p>}
-        {decision.recommendation && <p><strong>{t(($) => $.decisions.recommendation)}: </strong>{decision.recommendation}</p>}
+        {hasRecommendation && (
+          <p>
+            <strong>{t(($) => $.decisions.recommendation)}: </strong>
+            {recommendedChoiceLabel}
+            {recommendedChoiceLabel && showRecommendationRationale ? " — " : ""}
+            {showRecommendationRationale || !recommendedChoiceLabel ? decision.recommendation : ""}
+          </p>
+        )}
         {decision.consequences && <p><strong>{t(($) => $.decisions.consequences)}: </strong>{decision.consequences}</p>}
         {!inline && <AppLink href={paths.issueDetail(decision.issue_id)} className="inline-block text-foreground underline">{t(($) => $.decisions.open_issue)}</AppLink>}
       </div>
@@ -79,6 +160,53 @@ function DecisionCard({ decision, onResolved, inline = false }: { decision: Deci
               {decision.stale_preview}
             </blockquote>
           )}
+        </div>
+      )}
+      {pending && reviewPending && (
+        <div role="status" data-review-state="pending" className="mt-3 rounded-md border border-blue-500/40 bg-blue-500/10 p-3 text-caption">
+          <p className="font-medium text-foreground">
+            {t(($) => $.decisions.help_decide_pending, { agent: reviewerName(activeReviewerId) })}
+          </p>
+        </div>
+      )}
+      {pending && reviewFailed && (
+        <div role="alert" data-review-state="failed" className="mt-3 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-caption text-destructive">
+          <p className="font-medium">
+            {t(($) => $.decisions.help_decide_blocked, { agent: reviewerName(activeReviewerId) })}
+          </p>
+        </div>
+      )}
+      {pending && hasReviewOutcome && (
+        <div role="region" data-review-state={decision.review_state} className="mt-3 space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-caption">
+          <strong className="block font-medium text-foreground">
+            {decision.review_state === "disagreed"
+              ? t(($) => $.decisions.help_decide_disagreed)
+              : t(($) => $.decisions.help_decide_reviewed)}
+          </strong>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {hasRecommendation && (
+              <div className="rounded border bg-background/80 p-2.5">
+                <p className="font-medium text-foreground">{t(($) => $.decisions.recommendation)}</p>
+                {recommendedChoiceLabel && (
+                  <p className="mt-1 font-medium text-foreground">{recommendedChoiceLabel}</p>
+                )}
+                {(showRecommendationRationale || !recommendedChoiceLabel) && decision.recommendation && (
+                  <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{decision.recommendation}</p>
+                )}
+              </div>
+            )}
+            <div className="rounded border bg-background/80 p-2.5">
+              <p className="font-medium text-foreground">
+                {t(($) => $.decisions.help_decide_reviewer_position, { agent: reviewerName(decision.reviewer_agent_id) })}
+              </p>
+              <p className="mt-1 font-medium text-foreground">
+                {formatDecisionChoice(decision, decision.reviewer_choice, goLabel, noGoLabel)}
+              </p>
+              {decision.reviewer_note && (
+                <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{decision.reviewer_note}</p>
+              )}
+            </div>
+          </div>
         </div>
       )}
       {pending ? (
@@ -124,12 +252,53 @@ function DecisionCard({ decision, onResolved, inline = false }: { decision: Deci
                 {choices ? t(($) => $.decisions.submit_choice) : t(($) => $.decisions.submit)}
               </Button>
             )}
+            {knownKind && !reviewPending && (
+              <Button type="button" variant="outline" disabled={busy} onClick={() => setShowHelpPicker((open) => !open)}>
+                {t(($) => $.decisions.help_decide)}
+              </Button>
+            )}
             {knownKind && (
               <Button type="button" variant="outline" disabled={busy} onClick={dismiss}>
                 {t(($) => $.decisions.dismiss)}
               </Button>
             )}
           </div>
+          {showHelpPicker && !reviewPending && (
+            <div className="space-y-2 rounded-md border bg-muted/40 p-3 text-caption">
+              <p className="text-muted-foreground">{t(($) => $.decisions.help_decide_desc)}</p>
+              {eligibleReviewers.length === 0 ? (
+                <p className="text-muted-foreground">{t(($) => $.decisions.help_decide_no_agents)}</p>
+              ) : (
+                <>
+                  <label className="block space-y-1">
+                    <span>{t(($) => $.decisions.help_decide_select_agent)}</span>
+                    <select
+                      className="w-full rounded-md border bg-background px-2.5 py-1.5 text-body"
+                      value={selectedReviewerId}
+                      disabled={busy}
+                      onChange={(event) => setReviewerAgentId(event.target.value)}
+                    >
+                      {eligibleReviewers.map((agent) => (
+                        <option key={agent.id} value={agent.id}>{agent.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span>{t(($) => $.decisions.help_decide_note)}</span>
+                    <Textarea value={reviewerGuidance} onChange={(event) => setReviewerGuidance(event.target.value)} disabled={busy} maxLength={1200} />
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="button" disabled={busy || !selectedReviewerId} onClick={requestHelp}>
+                      {t(($) => $.decisions.help_decide_send)}
+                    </Button>
+                    <Button type="button" variant="ghost" disabled={busy} onClick={() => setShowHelpPicker(false)}>
+                      {t(($) => $.decisions.help_decide_cancel)}
+                    </Button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
           {!knownKind && <p role="alert" className="text-caption text-destructive">{t(($) => $.decisions.unsupported)}</p>}
           {activeError && <p role="alert" className="break-words text-caption text-destructive">{activeError.message}</p>}
         </form>
@@ -172,11 +341,13 @@ function AnswerReceipt({ decision, inline = false }: { decision: Decision; inlin
 }
 
 export function IssueDecision({ issue }: { issue: Pick<Issue, "id" | "identifier" | "title" | "metadata"> }) {
+  const wsId = useWorkspaceId();
   const userId = useAuthStore((state) => state.user?.id);
+  const { data: agents = [] } = useQuery(agentListOptions(wsId));
   const [receipt, setReceipt] = useState<Decision | null>(null);
   const metadata = issue.metadata;
   if (!userId || metadata?.["decision.owner_id"] !== userId) return null;
-  if (receipt && receipt.owner_id === userId && receipt.issue_id === issue.id && receipt.id === metadata["decision.id"]) {
+  if (receipt && receipt.state !== "pending" && receipt.owner_id === userId && receipt.issue_id === issue.id && receipt.id === metadata["decision.id"]) {
     return <AnswerReceipt decision={receipt} inline />;
   }
   if (metadata["decision.state"] !== "pending") return null;
@@ -188,10 +359,17 @@ export function IssueDecision({ issue }: { issue: Pick<Issue, "id" | "identifier
     options: typeof options === "string" ? options.split("\n") : undefined,
     requested_at: metadata["decision.requested_at"], requested_by: metadata["decision.requested_by"],
     context: metadata["decision.context"], recommendation: metadata["decision.recommendation"],
+    recommended_choice: metadata["decision.recommended_choice"],
     consequences: metadata["decision.consequences"],
+    review_id: metadata["decision.review_id"],
+    review_state: metadata["decision.review_state"],
+    reviewer_agent_id: metadata["decision.reviewer_agent_id"],
+    reviewer_choice: metadata["decision.reviewer_choice"],
+    reviewer_note: metadata["decision.reviewer_note"],
+    reviewed_at: metadata["decision.reviewed_at"],
   });
   return parsed.success
-    ? <DecisionCard key={parsed.data.id} decision={parsed.data} onResolved={setReceipt} inline />
+    ? <DecisionCard key={parsed.data.id} decision={parsed.data} agents={agents} onResolved={setReceipt} inline />
     : null;
 }
 
@@ -241,6 +419,7 @@ export function DecisionsPage() {
   const [answerReceipt, setAnswerReceipt] = useState<{ scope: string; decision: Decision } | null>(null);
   const lastAnswer = answerReceipt?.scope === scope ? answerReceipt.decision : null;
   const query = useInfiniteQuery(decisionListOptions(wsId, userId, state));
+  const { data: agents = [] } = useQuery(agentListOptions(wsId));
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -265,7 +444,7 @@ export function DecisionsPage() {
             </div>
           )}
           {!query.isLoading && !query.isError && items.length === 0 && <p className="text-body text-muted-foreground">{t(($) => state === "pending" ? $.decisions.empty : $.decisions.empty_history)}</p>}
-          {items.map((decision) => <DecisionCard key={decision.id} decision={decision} onResolved={(resolved) => setAnswerReceipt({ scope, decision: resolved })} />)}
+          {items.map((decision) => <DecisionCard key={decision.id} decision={decision} agents={agents} onResolved={(resolved) => setAnswerReceipt({ scope, decision: resolved })} />)}
           {query.hasNextPage && <Button variant="outline" disabled={query.isFetchingNextPage} onClick={() => { void query.fetchNextPage(); }}>{t(($) => $.decisions.load_more)}</Button>}
         </div>
       </div>

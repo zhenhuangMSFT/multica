@@ -41,7 +41,21 @@
     "refresh": "Refresh",
     "retry": "Retry",
     "load_more": "Load more",
-    "unsupported": "This decision type is not supported. Open the issue to respond."
+    "unsupported": "This decision type is not supported. Open the issue to respond.",
+    "help_decide": "Help me decide",
+    "help_decide_desc": "Pull in another agent for an independent second opinion. If both agents agree on the same choice, the decision resolves automatically; if they differ, both positions return to you.",
+    "help_decide_select_agent": "Reviewer agent",
+    "help_decide_note": "Guidance for reviewer (optional)",
+    "help_decide_send": "Ask agent to review",
+    "help_decide_cancel": "Cancel",
+    "help_decide_no_agents": "No other active agents are available in this workspace to review this decision.",
+    "help_decide_pending": "Waiting for independent review from {{agent}}.",
+    "help_decide_queued": "Review request sent. The reviewer agent has been queued.",
+    "help_decide_blocked": "Could not dispatch {{agent}} for review. Pick another active agent or answer directly.",
+    "help_decide_disagreed": "Agents disagreed — your tradeoff is needed",
+    "help_decide_reviewed": "Second opinion received — your choice is needed",
+    "help_decide_reviewer_position": "Reviewer ({{agent}})",
+    "answered_consensus": "Answered by agent consensus"
   },
   "page": {
     "title": "Inbox",
