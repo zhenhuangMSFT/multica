@@ -40,9 +40,17 @@ All endpoints require authentication and workspace membership.
 
 - `GET /api/decisions?state=pending|answered&after=<cursor>` lists the caller's requests in the selected workspace, 50 per page. The response contains `items` and opaque `next_cursor` (empty at the end). History pagination distinguishes multiple decisions on one issue.
 - `POST /api/issues/{id}/decision` accepts `owner_id`, `question`, `kind` (`go_nogo`, `input`, `choice`, or `form`), and optional `context`, `recommendation`, `consequences`. Only `choice` takes an `options` array of labels, in display order; only `form` takes a `questions` array of 1–8 structured questions with `options` (`label`, optional `description`, optional `recommended`). Human callers may omit `owner_id` to request their own decision; agents must provide it.
-- `POST /api/issues/{id}/decision/respond` accepts `decision_id`, `answer`, and optional `note`. Go/no-go answers are `go` or `no_go`; input answers must be nonempty; form answers must be a JSON object mapping every question `id` to one of its listed option labels.
+- `POST /api/issues/{id}/decision/respond` accepts `decision_id`, `answer`, and optional `note`. Go/no-go answers are `go` or `no_go`; input answers must be nonempty; form answers must be a **JSON-encoded string** (up to 4,000 bytes) mapping every question `id` to one of its listed option labels:
 
-The current request uses reserved `decision.*` primitive keys in existing issue metadata; immutable system-comment snapshots preserve answered history. Generic metadata set/delete and comment edit/delete cannot forge or alter decision state/receipts. No schema migration is required. The existing 50-key and 8KB metadata limits apply; questions, answers and notes each have a 2000-byte limit.
+```json
+{
+  "decision_id": "<uuid>",
+  "answer": "{\"q1\":\"Auto-advance after 4h\",\"q2\":\"Staging first\"}",
+  "note": "Keep staging gate for 24h"
+}
+```
+
+The current request uses reserved `decision.*` primitive keys in existing issue metadata; immutable system-comment snapshots preserve answered history. Generic metadata set/delete and comment edit/delete cannot forge or alter decision state/receipts. No schema migration is required. The existing 50-key and 8KB metadata limits apply; questions and notes each have a 2,000-byte limit, and answers have a 2,000-byte limit (`4,000` bytes for `form`). **The metadata budget covers the whole decision lifecycle, not just the pending request**: creation reserves space for the largest canonical answer, terminal timestamps/closure keys, and note headroom alongside existing issue metadata, and note/reason limits reflect remaining metadata space on that issue.
 
 Agents can inspect answers using `multica issue metadata list`, filter using `--metadata decision.state=answered`, or use existing metadata-condition wakeups. New requests and responses publish the existing `issue_metadata:changed` event; clients refresh on changes and reconnect.
 

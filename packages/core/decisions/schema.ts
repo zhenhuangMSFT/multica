@@ -66,13 +66,25 @@ export type DecisionPage = z.infer<typeof DecisionPageSchema>;
 export type DecisionState = "pending" | "history" | "answered" | "dismissed" | "withdrawn";
 export type DecisionKind = "go_nogo" | "input" | "choice" | "form";
 
+export interface RequestDecisionQuestionOption {
+  label: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+export interface RequestDecisionQuestion {
+  id?: string;
+  title: string;
+  options: RequestDecisionQuestionOption[];
+}
+
 export interface RequestDecision {
   issueId: string;
   ownerId?: string;
   question: string;
   kind: DecisionKind;
   options?: string[];
-  questions?: DecisionQuestion[];
+  questions?: RequestDecisionQuestion[];
   context?: string;
   recommendation?: string;
   recommendedChoice?: string;

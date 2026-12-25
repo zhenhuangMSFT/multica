@@ -159,6 +159,12 @@ it("requests help deciding and parses review consensus and disagreement fields",
 });
 
 it("sends multi-question form decisions and isolates malformed question arrays", async () => {
+  const minimalQuestions = [
+    {
+      title: "Rollout channel",
+      options: [{ label: "Canary" }, { label: "All users" }],
+    },
+  ];
   const questions = [
     {
       id: "relay",
@@ -180,8 +186,8 @@ it("sends multi-question form decisions and isolates malformed question arrays",
     })));
   vi.stubGlobal("fetch", fetchMock);
   const client = new ApiClient("https://example.test");
-  await client.requestDecision({ issueId: "TEST-1", question: "Approve defaults", kind: "form", questions });
-  expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body).questions).toEqual(questions);
+  await client.requestDecision({ issueId: "TEST-1", question: "Approve defaults", kind: "form", questions: minimalQuestions });
+  expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body).questions).toEqual(minimalQuestions);
   const list = await client.listDecisions("pending");
   expect(list.items[0]?.questions).toEqual(questions);
   expect(list.items[1]?.questions).toBeUndefined();
