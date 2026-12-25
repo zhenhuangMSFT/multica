@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -35,8 +36,9 @@ var issueDecisionReviewCmd = &cobra.Command{
 
 func init() {
 	issueDecisionRequestCmd.Flags().String("owner", "", "Decision owner's user ID (defaults to yourself for human callers)")
-	issueDecisionRequestCmd.Flags().String("kind", "go_nogo", "Decision kind: go_nogo, input or choice")
+	issueDecisionRequestCmd.Flags().String("kind", "go_nogo", "Decision kind: go_nogo, input, choice, or form")
 	issueDecisionRequestCmd.Flags().StringArray("option", nil, "Repeat for 2–10 distinct choices (single line, max 200 bytes each)")
+	issueDecisionRequestCmd.Flags().String("questions-file", "", "Read 1–8 structured questions (JSON array) for kind=form from a UTF-8 file inside the current working directory")
 	issueDecisionRequestCmd.Flags().String("question", "", "Decision question")
 	issueDecisionRequestCmd.Flags().String("question-file", "", "Read the question from a UTF-8 file inside the current working directory")
 	issueDecisionRequestCmd.Flags().String("context", "", "Short context summary (max 1200 bytes; defaults to the issue description excerpt)")
@@ -98,6 +100,25 @@ func runIssueDecisionRequest(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	questionsFile, _ := cmd.Flags().GetString("questions-file")
+	var rawQuestions []protocol.DecisionQuestion
+	if questionsFile != "" {
+		if err := ensureFileFlagWithinWorkdir(cmd, "questions-file", "--questions-file", questionsFile); err != nil {
+			return err
+		}
+		content, err := os.ReadFile(questionsFile)
+		if err != nil {
+			return fmt.Errorf("read questions file: %w", err)
+		}
+		trimmed := strings.TrimPrefix(string(content), "\ufeff")
+		if err := json.Unmarshal([]byte(trimmed), &rawQuestions); err != nil {
+			return fmt.Errorf("parse questions file: %w", err)
+		}
+	}
+	questions, err := protocol.NormalizeDecisionQuestions(kind, rawQuestions)
+	if err != nil {
+		return err
+	}
 	normalizedRecChoice, err := protocol.NormalizeDecisionRecommendedChoice(kind, options, recommendedChoice)
 	if err != nil {
 		return err
@@ -113,11 +134,12 @@ func runIssueDecisionRequest(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("resolve issue: %w", err)
 	}
 	var result struct {
-		ID       string   `json:"id"`
-		State    string   `json:"state"`
-		OwnerID  string   `json:"owner_id"`
-		Question string   `json:"question"`
-		Options  []string `json:"options,omitempty"`
+		ID        string                      `json:"id"`
+		State     string                      `json:"state"`
+		OwnerID   string                      `json:"owner_id"`
+		Question  string                      `json:"question"`
+		Options   []string                    `json:"options,omitempty"`
+		Questions []protocol.DecisionQuestion `json:"questions,omitempty"`
 	}
 	body := map[string]any{
 		"owner_id": owner, "kind": kind, "question": question,
@@ -128,6 +150,9 @@ func runIssueDecisionRequest(cmd *cobra.Command, args []string) error {
 	}
 	if len(options) > 0 {
 		body["options"] = options
+	}
+	if len(questions) > 0 {
+		body["questions"] = questions
 	}
 	if err := client.PostJSON(ctx, "/api/issues/"+ref.ID+"/decision", body, &result); err != nil {
 		return fmt.Errorf("request decision: %w", err)

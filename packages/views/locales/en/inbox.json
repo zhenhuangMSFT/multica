@@ -55,7 +55,10 @@
     "help_decide_disagreed": "Agents disagreed — your tradeoff is needed",
     "help_decide_reviewed": "Second opinion received — your choice is needed",
     "help_decide_reviewer_position": "Reviewer ({{agent}})",
-    "answered_consensus": "Answered by agent consensus"
+    "answered_consensus": "Answered by agent consensus",
+    "recommended": "Recommended",
+    "confirm_and_submit": "Confirm & submit",
+    "additional_notes": "Additional notes or tweaks (optional)"
   },
   "page": {
     "title": "Inbox",

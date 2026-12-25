@@ -55,7 +55,10 @@
     "help_decide_disagreed": "에이전트 의견이 다릅니다 — 직접 판단이 필요합니다",
     "help_decide_reviewed": "두 번째 의견이 도착했습니다 — 직접 선택이 필요합니다",
     "help_decide_reviewer_position": "검토자 ({{agent}})",
-    "answered_consensus": "에이전트 합의로 결정됨"
+    "answered_consensus": "에이전트 합의로 결정됨",
+    "recommended": "추천",
+    "confirm_and_submit": "확인 및 제출",
+    "additional_notes": "추가 메모 또는 조정 사항 (선택)"
   },
   "page": {
     "title": "인박스",

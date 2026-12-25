@@ -24,6 +24,30 @@ function formatDecisionChoice(decision: Decision, value: string, goLabel: string
   return value;
 }
 
+function parseFormAnswer(raw: string): Record<string, string> | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const result: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === "string") result[key] = value;
+    }
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+function parseQuestionsMetadata(raw: unknown): unknown {
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
+
 function DecisionCard({ decision, agents = [], onResolved, inline = false }: { decision: Decision; agents?: Agent[]; onResolved: (decision: Decision) => void; inline?: boolean }) {
   const { t } = useT("inbox");
   const paths = useWorkspacePaths();
@@ -31,7 +55,21 @@ function DecisionCard({ decision, agents = [], onResolved, inline = false }: { d
   const dismissMutation = useDismissDecision();
   const helpDecideMutation = useHelpDecideDecision();
   const [answer, setAnswer] = useState("");
-  const [selectedOption, setSelectedOption] = useState<string | null>(null);
+  const [selectedOption, setSelectedOption] = useState<string | null>(() => {
+    if (decision.kind === "choice" && decision.options && decision.recommended_choice && decision.options.includes(decision.recommended_choice)) {
+      return decision.recommended_choice;
+    }
+    return null;
+  });
+  const [formAnswers, setFormAnswers] = useState<Record<string, string>>(() => {
+    if (decision.kind !== "form" || !decision.questions) return {};
+    const defaults: Record<string, string> = {};
+    for (const q of decision.questions) {
+      const rec = q.options.find((opt) => opt.recommended);
+      if (rec) defaults[q.id] = rec.label;
+    }
+    return defaults;
+  });
   const [note, setNote] = useState("");
   const [showHelpPicker, setShowHelpPicker] = useState(false);
   const [reviewerAgentId, setReviewerAgentId] = useState("");
@@ -39,9 +77,15 @@ function DecisionCard({ decision, agents = [], onResolved, inline = false }: { d
   const [lastHelpResult, setLastHelpResult] = useState<Decision | null>(null);
   const pending = decision.state === "pending";
   const choices = decision.kind === "choice" ? decision.options : undefined;
+  const formQuestions = decision.kind === "form" ? decision.questions : undefined;
   const writeIn = !!choices && selectedOption === "";
-  const response = choices && !writeIn ? selectedOption : answer.trim();
-  const knownKind = decision.kind === "go_nogo" || decision.kind === "input" || !!choices;
+  const formComplete = !!formQuestions && formQuestions.every((q) => q.options.some((opt) => opt.label === formAnswers[q.id]));
+  const response = formQuestions
+    ? (formComplete ? JSON.stringify(formAnswers) : "")
+    : choices && !writeIn
+      ? selectedOption
+      : answer.trim();
+  const knownKind = decision.kind === "go_nogo" || decision.kind === "input" || !!choices || !!formQuestions;
   const busy = answerMutation.isPending || dismissMutation.isPending || helpDecideMutation.isPending;
   const activeError = answerMutation.error ?? dismissMutation.error ?? helpDecideMutation.error;
   const eligibleReviewers = agents.filter(
@@ -215,18 +259,72 @@ function DecisionCard({ decision, agents = [], onResolved, inline = false }: { d
             <fieldset disabled={busy} className="min-w-0 space-y-2">
               <legend className="text-caption">{t(($) => $.decisions.choose_option)}</legend>
               {choices.map((option) => (
-                <label key={option} className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-body hover:bg-muted has-checked:border-primary">
+                <label key={option} className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-body hover:bg-muted has-checked:border-primary has-checked:bg-primary/5 has-checked:hover:bg-primary/10">
                   <input type="radio" name={`choice-${decision.id}`} required value={option}
                     checked={selectedOption === option} onChange={() => setSelectedOption(option)} className="mt-1 shrink-0" />
-                  <span className="min-w-0 whitespace-pre-wrap break-words">{option}</span>
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+                    {option}
+                    {decision.recommended_choice === option && (
+                      <span className="ml-2 inline-block rounded bg-primary/10 px-1.5 py-0.5 text-caption font-medium text-primary">
+                        {t(($) => $.decisions.recommended)}
+                      </span>
+                    )}
+                  </span>
                 </label>
               ))}
-              <label className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-body hover:bg-muted has-checked:border-primary">
+              <label className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-body hover:bg-muted has-checked:border-primary has-checked:bg-primary/5 has-checked:hover:bg-primary/10">
                 <input type="radio" name={`choice-${decision.id}`} required value=""
                   checked={writeIn} onChange={() => setSelectedOption("")} className="mt-1 shrink-0" />
                 <span>{t(($) => $.decisions.write_in)}</span>
               </label>
             </fieldset>
+          )}
+          {formQuestions && (
+            <div className="space-y-4">
+              {formQuestions.map((q, index) => (
+                <fieldset key={q.id} disabled={busy} className="min-w-0 space-y-2">
+                  <legend className="text-body font-medium text-foreground">
+                    {index + 1}. {q.title}
+                  </legend>
+                  <div className="space-y-2">
+                    {q.options.map((opt) => {
+                      const checked = formAnswers[q.id] === opt.label;
+                      return (
+                        <label
+                          key={opt.label}
+                          className="flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-body transition-colors hover:bg-muted has-checked:border-primary has-checked:bg-primary/5 has-checked:hover:bg-primary/10"
+                        >
+                          <input
+                            type="radio"
+                            name={`form-${decision.id}-${q.id}`}
+                            required
+                            value={opt.label}
+                            checked={checked}
+                            onChange={() => setFormAnswers((prev) => ({ ...prev, [q.id]: opt.label }))}
+                            className="mt-1 shrink-0"
+                          />
+                          <span className="min-w-0 flex-1 space-y-0.5">
+                            <span className="block whitespace-pre-wrap break-words font-medium text-foreground">
+                              {opt.label}
+                              {opt.recommended && (
+                                <span className="ml-2 inline-block rounded bg-primary/10 px-1.5 py-0.5 text-caption font-medium text-primary">
+                                  {t(($) => $.decisions.recommended)}
+                                </span>
+                              )}
+                            </span>
+                            {opt.description && (
+                              <span className="block whitespace-pre-wrap break-words text-caption text-muted-foreground">
+                                {opt.description}
+                              </span>
+                            )}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+              ))}
+            </div>
           )}
           {(decision.kind === "input" || writeIn) && (
             <label className="block space-y-1 text-caption">
@@ -236,7 +334,7 @@ function DecisionCard({ decision, agents = [], onResolved, inline = false }: { d
           )}
           {knownKind && (
             <label className="block space-y-1 text-caption">
-              <span>{t(($) => $.decisions.note)}</span>
+              <span>{t(($) => formQuestions ? $.decisions.additional_notes : $.decisions.note)}</span>
               <Textarea value={note} onChange={(event) => setNote(event.target.value)} disabled={busy} maxLength={2000} />
             </label>
           )}
@@ -247,12 +345,16 @@ function DecisionCard({ decision, agents = [], onResolved, inline = false }: { d
                 <Button type="button" variant="outline" disabled={busy} onClick={() => submit("no_go")}>{t(($) => $.decisions.no_go)}</Button>
               </>
             )}
-            {(decision.kind === "input" || choices) && (
+            {(decision.kind === "input" || choices || formQuestions) && (
               <Button type="submit" disabled={busy || !response}>
-                {choices ? t(($) => $.decisions.submit_choice) : t(($) => $.decisions.submit)}
+                {formQuestions
+                  ? t(($) => $.decisions.confirm_and_submit)
+                  : choices
+                    ? t(($) => $.decisions.submit_choice)
+                    : t(($) => $.decisions.submit)}
               </Button>
             )}
-            {knownKind && !reviewPending && (
+            {knownKind && !formQuestions && !reviewPending && (
               <Button type="button" variant="outline" disabled={busy} onClick={() => setShowHelpPicker((open) => !open)}>
                 {t(($) => $.decisions.help_decide)}
               </Button>
@@ -305,9 +407,24 @@ function DecisionCard({ decision, agents = [], onResolved, inline = false }: { d
       ) : (
         <div className="mt-3 space-y-2 whitespace-pre-wrap break-words text-body">
           <p className="text-caption font-medium text-muted-foreground">{historyBadge}</p>
-          {decision.state === "answered" && (
-            <p>{decision.kind === "go_nogo" && decision.answer === "go" ? t(($) => $.decisions.go) : decision.kind === "go_nogo" && decision.answer === "no_go" ? t(($) => $.decisions.no_go) : decision.answer}</p>
-          )}
+          {decision.state === "answered" && (() => {
+            const parsedAnswers = formQuestions ? parseFormAnswer(decision.answer) : null;
+            if (formQuestions && parsedAnswers) {
+              return (
+                <ol className="space-y-1.5 text-body">
+                  {formQuestions.map((q, index) => (
+                    <li key={q.id}>
+                      <span className="font-medium">{index + 1}. {q.title}:</span>{" "}
+                      <span>{parsedAnswers[q.id] ?? ""}</span>
+                    </li>
+                  ))}
+                </ol>
+              );
+            }
+            return (
+              <p>{decision.kind === "go_nogo" && decision.answer === "go" ? t(($) => $.decisions.go) : decision.kind === "go_nogo" && decision.answer === "no_go" ? t(($) => $.decisions.no_go) : decision.answer}</p>
+            );
+          })()}
           {decision.note && <p className="text-muted-foreground">{decision.note}</p>}
           {decision.responded_at && <p className="text-caption text-muted-foreground"><time dateTime={decision.responded_at}>{new Date(decision.responded_at).toLocaleString()}</time></p>}
         </div>
@@ -357,6 +474,7 @@ export function IssueDecision({ issue }: { issue: Pick<Issue, "id" | "identifier
     id: metadata["decision.id"], owner_id: userId, state: "pending",
     question: metadata["decision.question"], kind: metadata["decision.kind"],
     options: typeof options === "string" ? options.split("\n") : undefined,
+    questions: parseQuestionsMetadata(metadata["decision.questions"]),
     requested_at: metadata["decision.requested_at"], requested_by: metadata["decision.requested_by"],
     context: metadata["decision.context"], recommendation: metadata["decision.recommendation"],
     recommended_choice: metadata["decision.recommended_choice"],

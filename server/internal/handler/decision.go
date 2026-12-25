@@ -30,9 +30,10 @@ type DecisionResponse struct {
 	IssueStatus       string                  `json:"issue_status,omitempty"`
 	OwnerID           string                  `json:"owner_id"`
 	Question          string                  `json:"question"`
-	Kind              string                  `json:"kind"`
-	Options           []string                `json:"options,omitempty"`
-	State             string                  `json:"state"`
+	Kind              string                      `json:"kind"`
+	Options           []string                    `json:"options,omitempty"`
+	Questions         []protocol.DecisionQuestion `json:"questions,omitempty"`
+	State             string                      `json:"state"`
 	RequestedAt       string                  `json:"requested_at"`
 	RequestedBy       string                  `json:"requested_by"`
 	Context           string                  `json:"context"`
@@ -79,9 +80,13 @@ func decisionFromMetadata(issueID, identifier, title string, metadata map[string
 	if text("kind") == "choice" && text("options") != "" {
 		options = strings.Split(text("options"), "\n")
 	}
+	var questions []protocol.DecisionQuestion
+	if text("kind") == "form" && text("questions") != "" {
+		questions = protocol.ParseDecisionQuestions(text("questions"))
+	}
 	return DecisionResponse{
-		Options: options,
-		ID:      text("id"), IssueID: issueID, Identifier: identifier, Title: title,
+		Options: options, Questions: questions,
+		ID: text("id"), IssueID: issueID, Identifier: identifier, Title: title,
 		OwnerID: text("owner_id"), Question: text("question"), Kind: text("kind"),
 		State: text("state"), RequestedAt: text("requested_at"), RequestedBy: text("requested_by"),
 		Answer: text("answer"), Note: text("note"), RespondedAt: text("responded_at"),
@@ -182,13 +187,14 @@ func (h *Handler) CreateIssueDecision(w http.ResponseWriter, r *http.Request) {
 		OwnerID           string   `json:"owner_id"`
 		Question          string   `json:"question"`
 		Kind              string   `json:"kind"`
-		Options           []string `json:"options"`
-		Context           string   `json:"context"`
-		Recommendation    string   `json:"recommendation"`
-		RecommendedChoice string   `json:"recommended_choice"`
-		Consequences      string   `json:"consequences"`
+		Options           []string                    `json:"options"`
+		Questions         []protocol.DecisionQuestion `json:"questions"`
+		Context           string                      `json:"context"`
+		Recommendation    string                      `json:"recommendation"`
+		RecommendedChoice string                      `json:"recommended_choice"`
+		Consequences      string                      `json:"consequences"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -198,6 +204,11 @@ func (h *Handler) CreateIssueDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	options, err := protocol.NormalizeDecisionOptions(req.Kind, req.Options)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	questions, err := protocol.NormalizeDecisionQuestions(req.Kind, req.Questions)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -269,9 +280,19 @@ func (h *Handler) CreateIssueDecision(w http.ResponseWriter, r *http.Request) {
 		fields["decision.reviewer_note"] = ""
 		fields["decision.reviewed_at"] = ""
 	}
-	// Issue metadata is scalar. Clear previous choices on non-choice follow-ups.
+	// Issue metadata is scalar. Clear previous choices/questions on follow-ups.
 	if len(options) > 0 || current.Kind == "choice" {
 		fields["decision.options"] = strings.Join(options, "\n")
+	}
+	if len(questions) > 0 {
+		encodedQuestions, err := json.Marshal(questions)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to encode decision questions")
+			return
+		}
+		fields["decision.questions"] = string(encodedQuestions)
+	} else if current.Kind == "form" {
+		fields["decision.questions"] = ""
 	}
 	patch, err := json.Marshal(fields)
 	if err != nil {
@@ -331,30 +352,42 @@ func (h *Handler) CreateIssueDecision(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, decisionFromMetadata(uuidToString(issue.ID), "", issue.Title, metadata))
 }
 
-func validateDecisionAnswer(current DecisionResponse, answer, note string, writeIn bool) error {
-	if len(note) > 2000 || len(answer) > 2000 {
-		return errors.New("answer and note must not exceed 2000 bytes")
+func validateDecisionAnswer(current DecisionResponse, answer, note string, writeIn bool) (string, error) {
+	maxAnswerBytes := 2000
+	if current.Kind == "form" {
+		maxAnswerBytes = 4000
+	}
+	if len(note) > 2000 || len(answer) > maxAnswerBytes {
+		return "", errors.New("answer and note must not exceed allowed size")
 	}
 	if writeIn && current.Kind != "choice" {
-		return errors.New("write-in answers are only available for choice decisions")
+		return "", errors.New("write-in answers are only available for choice decisions")
 	}
 	switch current.Kind {
 	case "choice":
 		if len(current.Options) < 2 || answer == "" || (!writeIn && !slices.Contains(current.Options, answer)) {
-			return errors.New("select a listed option or enter a write-in answer")
+			return "", errors.New("select a listed option or enter a write-in answer")
 		}
+		return answer, nil
 	case "go_nogo":
 		if answer != "go" && answer != "no_go" {
-			return errors.New("answer must be go or no_go")
+			return "", errors.New("answer must be go or no_go")
 		}
+		return answer, nil
 	case "input":
 		if strings.TrimSpace(answer) == "" {
-			return errors.New("input is required")
+			return "", errors.New("input is required")
 		}
+		return answer, nil
+	case "form":
+		canonical, _, err := protocol.ValidateFormDecisionAnswer(current.Questions, answer)
+		if err != nil {
+			return "", err
+		}
+		return canonical, nil
 	default:
-		return errors.New("unknown decision kind")
+		return "", errors.New("unknown decision kind")
 	}
-	return nil
 }
 
 func (h *Handler) RespondToIssueDecision(w http.ResponseWriter, r *http.Request) {
@@ -369,7 +402,7 @@ func (h *Handler) RespondToIssueDecision(w http.ResponseWriter, r *http.Request)
 		WriteIn    bool   `json:"write_in"`
 		Note       string `json:"note"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -396,12 +429,13 @@ func (h *Handler) RespondToIssueDecision(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	req.Answer, req.Note = strings.TrimSpace(req.Answer), strings.TrimSpace(req.Note)
-	if err := validateDecisionAnswer(current, req.Answer, req.Note, req.WriteIn); err != nil {
+	canonicalAnswer, err := validateDecisionAnswer(current, req.Answer, req.Note, req.WriteIn)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	patch, err := json.Marshal(map[string]string{
-		"decision.state": "answered", "decision.answer": req.Answer, "decision.note": req.Note,
+		"decision.state": "answered", "decision.answer": canonicalAnswer, "decision.note": req.Note,
 		"decision.responded_at": time.Now().UTC().Format(time.RFC3339Nano),
 	})
 	if err != nil {
@@ -739,6 +773,10 @@ func (h *Handler) RequestDecisionHelp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "decision changed or is no longer pending; refresh before requesting review")
 		return
 	}
+	if current.Kind == "form" {
+		writeError(w, http.StatusBadRequest, "help me decide is not yet supported for multi-question form decisions")
+		return
+	}
 	if current.ReviewState == "pending" {
 		writeError(w, http.StatusConflict, "an agent review is already pending for this decision")
 		return
@@ -900,7 +938,11 @@ func (h *Handler) SubmitDecisionReview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "only the designated reviewer agent can submit this decision review")
 		return
 	}
-	if err := validateDecisionAnswer(current, req.Choice, req.Reasoning, false); err != nil {
+	if current.Kind == "form" {
+		writeError(w, http.StatusBadRequest, "decision review is not supported for multi-question form decisions")
+		return
+	}
+	if _, err := validateDecisionAnswer(current, req.Choice, req.Reasoning, false); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

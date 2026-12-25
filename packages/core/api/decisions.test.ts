@@ -157,3 +157,32 @@ it("requests help deciding and parses review consensus and disagreement fields",
   expect(result.reviewer_agent_id).toBe("agent-2");
   expect(result.recommended_choice).toBe("go");
 });
+
+it("sends multi-question form decisions and isolates malformed question arrays", async () => {
+  const questions = [
+    {
+      id: "relay",
+      title: "Escalation policy",
+      options: [
+        { label: "Auto-advance after 4h", description: "Up to 3 rounds", recommended: true },
+        { label: "Manual", description: "Single ping", recommended: false },
+      ],
+    },
+  ];
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ...decision, kind: "form", questions })))
+    .mockResolvedValueOnce(new Response(JSON.stringify({
+      items: [
+        { ...decision, kind: "form", questions },
+        { ...decision, id: "bad-form", kind: "form", questions: [{ id: "q1", title: "Bad", options: [{ label: "Only one" }] }] },
+      ],
+      next_cursor: "",
+    })));
+  vi.stubGlobal("fetch", fetchMock);
+  const client = new ApiClient("https://example.test");
+  await client.requestDecision({ issueId: "TEST-1", question: "Approve defaults", kind: "form", questions });
+  expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body).questions).toEqual(questions);
+  const list = await client.listDecisions("pending");
+  expect(list.items[0]?.questions).toEqual(questions);
+  expect(list.items[1]?.questions).toBeUndefined();
+});

@@ -45,3 +45,57 @@ func TestResolveRecommendedChoice(t *testing.T) {
 		t.Fatalf("input kind must never auto-resolve, got %q", got)
 	}
 }
+
+func TestNormalizeAndValidateFormDecision(t *testing.T) {
+	questions, err := NormalizeDecisionQuestions("form", []DecisionQuestion{
+		{
+			Title: "Escalation cadence",
+			Options: []DecisionQuestionOption{
+				{Label: "Auto-advance after 4h", Description: "Up to 3 rounds", Recommended: true},
+				{Label: "Manual follow-up", Description: "Single ping per head"},
+			},
+		},
+		{
+			ID:    "scope",
+			Title: "Rollout scope",
+			Options: []DecisionQuestionOption{
+				{Label: "Pilot only", Recommended: true},
+				{Label: "All workspaces"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(questions) != 2 || questions[0].ID != "q1" || questions[1].ID != "scope" {
+		t.Fatalf("unexpected normalized questions: %+v", questions)
+	}
+	if _, err := NormalizeDecisionQuestions("choice", questions); err == nil {
+		t.Fatal("expected error when questions supplied for non-form kind")
+	}
+	if _, err := NormalizeDecisionQuestions("form", []DecisionQuestion{
+		{
+			Title: "Too many recommended",
+			Options: []DecisionQuestionOption{
+				{Label: "A", Recommended: true},
+				{Label: "B", Recommended: true},
+			},
+		},
+	}); err == nil {
+		t.Fatal("expected error when multiple options marked recommended")
+	}
+
+	canonical, parsed, err := ValidateFormDecisionAnswer(questions, `{"q1":"Auto-advance after 4h","scope":"All workspaces"}`)
+	if err != nil {
+		t.Fatalf("valid form answer rejected: %v", err)
+	}
+	if parsed["q1"] != "Auto-advance after 4h" || parsed["scope"] != "All workspaces" || canonical == "" {
+		t.Fatalf("unexpected canonical answer: %s %+v", canonical, parsed)
+	}
+	if _, _, err := ValidateFormDecisionAnswer(questions, `{"q1":"Auto-advance after 4h"}`); err == nil {
+		t.Fatal("expected error for incomplete form answer")
+	}
+	if _, _, err := ValidateFormDecisionAnswer(questions, `{"q1":"Unlisted","scope":"Pilot only"}`); err == nil {
+		t.Fatal("expected error for unlisted option in form answer")
+	}
+}
