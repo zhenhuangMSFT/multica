@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 const DecisionReceiptPrefix = "<!--multica-decision:"
@@ -64,11 +66,22 @@ func FormatDecisionReceipt(metadata map[string]any, requestedBy string) (string,
 		return content, nil
 	default:
 		answer := text("answer")
-		if text("kind") == "go_nogo" {
+		switch text("kind") {
+		case "go_nogo":
 			if answer == "go" {
 				answer = "Go"
 			} else {
 				answer = "No-go"
+			}
+		case "form":
+			questions := protocol.ParseDecisionQuestions(text("questions"))
+			var answers map[string]string
+			if len(questions) > 0 && json.Unmarshal([]byte(answer), &answers) == nil {
+				lines := make([]string, 0, len(questions))
+				for idx, q := range questions {
+					lines = append(lines, fmt.Sprintf("%d. **%s**: %s", idx+1, q.Title, answers[q.ID]))
+				}
+				answer = strings.Join(lines, "\n")
 			}
 		}
 		attribution := "Answered by member `" + text("owner_id") + "` at " + text("responded_at") + "."

@@ -1231,3 +1231,296 @@ func TestDecisionHelpDecideAuthorizationAndValidation(t *testing.T) {
 		"decision_id": created.ID, "review_id": helpResp.ReviewID, "choice": "go", "reasoning": "Owner cannot impersonate reviewer",
 	})).Want(http.StatusForbidden)
 }
+
+func buildNearLimitFormQuestions(defaultLabelLen, longestLabelLen, descLen int) []map[string]any {
+	questions := make([]map[string]any, 0, 8)
+	for i := 1; i <= 8; i++ {
+		letter := string(rune('A' + i - 1))
+		pad := func(base string, target int) string {
+			if len(base) < target {
+				base += strings.Repeat("x", target-len(base))
+			}
+			return base
+		}
+		midLen := (defaultLabelLen + longestLabelLen) / 2
+		desc := strings.Repeat("d", descLen)
+		questions = append(questions, map[string]any{
+			"id":    "q" + string(rune('0'+i)),
+			"title": "Decision question " + string(rune('0'+i)),
+			"options": []map[string]any{
+				{"label": pad("Default "+letter+" ", defaultLabelLen), "description": desc, "recommended": true},
+				{"label": pad("Option "+letter+"-1 ", midLen), "description": desc},
+				{"label": pad("Option "+letter+"-2 ", midLen), "description": desc},
+				{"label": pad(`Override "`+letter+`"\<long> `, longestLabelLen), "description": desc},
+			},
+		})
+	}
+	return questions
+}
+
+func TestDecisionFormLifecycleAndMetadataBudget(t *testing.T) {
+	existingMeta := testutil.Raw(`'{"pipeline_status":"waiting","pr_number":431,"owner_tag":"pilot-431-budget-check"}'::jsonb`)
+
+	// 1. Near-limit form whose pending JSONB fits <= 8192 bytes in PostgreSQL, but whose longest canonical
+	//    answer pushes pg_column_size > 8192 even without a note, must be rejected by the lifecycle preflight
+	//    with 400 and leave existing metadata unchanged without writing a pending decision.
+	t.Run("rejects near-limit form straddling 8192-byte cap without pending write", func(t *testing.T) {
+		issueID := dbfx.Issue(t, "Form over lifecycle budget", testutil.Cols{"metadata": existingMeta})
+		straddlingQuestions := buildNearLimitFormQuestions(24, 80, 122)
+
+		// Verify with PostgreSQL's own pg_column_size that pending fits (<= 8192) while answered overflows (> 8192).
+		rawQuestions, err := json.Marshal(straddlingQuestions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		longestAnswers := make(map[string]string, len(straddlingQuestions))
+		for _, q := range straddlingQuestions {
+			opts := q["options"].([]map[string]any)
+			longestAnswers[q["id"].(string)] = opts[len(opts)-1]["label"].(string)
+		}
+		rawLongestAnswer, err := json.Marshal(longestAnswers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const sampleTS = "2026-12-25T09:30:00.123456789Z"
+		pendingMeta := map[string]any{
+			"pipeline_status":       "waiting",
+			"pr_number":             431,
+			"owner_tag":             "pilot-431-budget-check",
+			"decision.id":           uuid.NewString(),
+			"decision.state":        "pending",
+			"decision.kind":         "form",
+			"decision.owner_id":     testUserID,
+			"decision.question":     "Approve all 8 defaults?",
+			"decision.questions":    string(rawQuestions),
+			"decision.requested_by": "member:" + testUserID,
+			"decision.requested_at": sampleTS,
+			"decision.answer":       "",
+			"decision.note":         "",
+			"decision.responded_at": "",
+			"decision.closed_by":    "",
+		}
+		answeredMeta := cloneMetadataMap(pendingMeta)
+		answeredMeta["decision.state"] = "answered"
+		answeredMeta["decision.answer"] = string(rawLongestAnswer)
+		answeredMeta["decision.responded_at"] = sampleTS
+
+		pendingJSON, err := json.Marshal(pendingMeta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answeredJSON, err := json.Marshal(answeredMeta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pendingBytes, answeredBytes int
+		if err := testPool.QueryRow(t.Context(),
+			`SELECT pg_column_size($1::jsonb), pg_column_size($2::jsonb)`,
+			string(pendingJSON), string(answeredJSON),
+		).Scan(&pendingBytes, &answeredBytes); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("straddling fixture pg_column_size: pending=%d answered=%d cap=%d", pendingBytes, answeredBytes, issueMetadataMaxBytes)
+		if pendingBytes > issueMetadataMaxBytes || answeredBytes <= issueMetadataMaxBytes {
+			t.Fatalf("expected fixture to straddle %d-byte JSONB cap, got pending=%d answered=%d", issueMetadataMaxBytes, pendingBytes, answeredBytes)
+		}
+
+		var errResp struct{ Error string }
+		testutil.Call(t, testHandler.CreateIssueDecision, decisionRequest(http.MethodPost, issueID, "", map[string]any{
+			"question":  "Approve all 8 defaults?",
+			"kind":      "form",
+			"questions": straddlingQuestions,
+		})).Want(http.StatusBadRequest).JSON(&errResp)
+		if !strings.Contains(errResp.Error, "once the largest answer and lifecycle fields are reserved") {
+			t.Fatalf("expected lifecycle budget preflight error, got %q", errResp.Error)
+		}
+
+		issue, err := testHandler.Queries.GetIssue(t.Context(), parseUUID(issueID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta := parseIssueMetadata(issue.Metadata)
+		if _, exists := meta["decision.id"]; exists {
+			t.Fatalf("expected no pending decision written on rejection, got metadata: %+v", meta)
+		}
+		if meta["pipeline_status"] != "waiting" || meta["owner_tag"] != "pilot-431-budget-check" {
+			t.Fatalf("expected existing metadata preserved, got: %+v", meta)
+		}
+	})
+
+	// Helper for a near-limit form that passes the lifecycle budget check (shorter recommended default vs. longer escaped override).
+	acceptedQuestions := buildNearLimitFormQuestions(24, 80, 94)
+
+	// 2. Both shorter recommended default and genuinely longer escaped override (each with and without note),
+	//    oversized-note rejection, receipt, history, and help-decide/review 400s.
+	t.Run("answer default and longest override with and without note plus receipt and history", func(t *testing.T) {
+		reviewer := createHandlerTestAgent(t, "Form Reviewer", nil)
+		cases := []struct {
+			name        string
+			pickLongest bool
+			withNote    bool
+		}{
+			{name: "default_without_note", pickLongest: false, withNote: false},
+			{name: "default_with_note", pickLongest: false, withNote: true},
+			{name: "longest_override_without_note", pickLongest: true, withNote: false},
+			{name: "longest_override_with_note", pickLongest: true, withNote: true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				issueID := dbfx.Issue(t, "Form answer "+tc.name, testutil.Cols{"metadata": existingMeta})
+				var pending DecisionResponse
+				testutil.Call(t, testHandler.CreateIssueDecision, decisionRequest(http.MethodPost, issueID, "", map[string]any{
+					"question":  "Approve rollout defaults?",
+					"kind":      "form",
+					"questions": acceptedQuestions,
+				})).Want(http.StatusCreated).JSON(&pending)
+
+				// Form decisions reject help-decide and review with 400.
+				testutil.Call(t, testHandler.RequestDecisionHelp, decisionRequest(http.MethodPost, issueID, "/help-decide", map[string]string{
+					"decision_id": pending.ID, "reviewer_agent_id": reviewer,
+				})).Want(http.StatusBadRequest)
+				reviewReq := decisionRequest(http.MethodPost, issueID, "/review", map[string]string{
+					"decision_id": pending.ID, "review_id": uuid.NewString(), "choice": "{}", "reasoning": "Not applicable",
+				})
+				reviewReq.Header.Set("X-Actor-Source", "task_token")
+				reviewReq.Header.Set("X-Agent-ID", reviewer)
+				testutil.Call(t, testHandler.SubmitDecisionReview, reviewReq).Want(http.StatusBadRequest)
+
+				// Verify the override label is genuinely longer than the recommended default.
+				defaultAnswers := make(map[string]string, len(pending.Questions))
+				longestAnswers := make(map[string]string, len(pending.Questions))
+				for _, q := range pending.Questions {
+					defaultAnswers[q.ID] = q.Options[0].Label
+					longestAnswers[q.ID] = q.Options[len(q.Options)-1].Label
+				}
+				rawDefault, err := json.Marshal(defaultAnswers)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rawLongest, err := json.Marshal(longestAnswers)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(rawLongest) <= len(rawDefault) {
+					t.Fatalf("expected longest override (%d bytes) to exceed default (%d bytes)", len(rawLongest), len(rawDefault))
+				}
+
+				rawAnswer := rawDefault
+				if tc.pickLongest {
+					rawAnswer = rawLongest
+				}
+
+				// Oversized note exceeding remaining metadata budget must return actionable 400 without corrupting state.
+				testutil.Call(t, testHandler.RespondToIssueDecision, decisionRequest(http.MethodPost, issueID, "/respond", map[string]string{
+					"decision_id": pending.ID,
+					"answer":      string(rawAnswer),
+					"note":        strings.Repeat("n", 1900),
+				})).Want(http.StatusBadRequest)
+
+				note := ""
+				if tc.withNote {
+					note = "Confirmed " + tc.name + " after staging soak."
+				}
+				var answered DecisionResponse
+				testutil.Call(t, testHandler.RespondToIssueDecision, decisionRequest(http.MethodPost, issueID, "/respond", map[string]string{
+					"decision_id": pending.ID,
+					"answer":      string(rawAnswer),
+					"note":        note,
+				})).Want(http.StatusOK).JSON(&answered)
+				if answered.State != "answered" || answered.Answer != string(rawAnswer) || answered.Note != note {
+					t.Fatalf("unexpected answered form: %+v", answered)
+				}
+
+				// Receipt comment exists and renders numbered Markdown list.
+				comment, err := testHandler.Queries.GetCommentInWorkspace(t.Context(), db.GetCommentInWorkspaceParams{
+					ID: parseUUID(pending.ID), WorkspaceID: parseUUID(testWorkspaceID),
+				})
+				if err != nil || !strings.Contains(comment.Content, "1. **Decision question 1**:") {
+					t.Fatalf("missing numbered form receipt: err=%v content=%q", err, comment.Content)
+				}
+
+				// History returns the answered form decision.
+				var history struct{ Items []DecisionResponse }
+				testutil.Call(t, inboxWorkspaceHandler(testHandler.ListMyDecisions),
+					inboxRequest(http.MethodGet, "/api/decisions?state=answered", testWorkspaceID)).Want(http.StatusOK).JSON(&history)
+				found := false
+				for _, item := range history.Items {
+					if item.ID == pending.ID && item.Kind == "form" && item.Answer == string(rawAnswer) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatal("answered form decision missing from history")
+				}
+			})
+		}
+	})
+
+	// 3. Dismissal of a near-limit pending form succeeds.
+	t.Run("dismiss near-limit form", func(t *testing.T) {
+		issueID := dbfx.Issue(t, "Form dismiss near limit", testutil.Cols{"metadata": existingMeta})
+		var pending DecisionResponse
+		testutil.Call(t, testHandler.CreateIssueDecision, decisionRequest(http.MethodPost, issueID, "", map[string]any{
+			"question":  "Approve rollout defaults?",
+			"kind":      "form",
+			"questions": acceptedQuestions,
+		})).Want(http.StatusCreated).JSON(&pending)
+
+		var dismissed DecisionResponse
+		testutil.Call(t, testHandler.DismissIssueDecision, decisionRequest(http.MethodPost, issueID, "/dismiss", map[string]string{
+			"decision_id": pending.ID,
+			"reason":      "Superseded by updated rollout plan.",
+		})).Want(http.StatusOK).JSON(&dismissed)
+		if dismissed.State != "dismissed" {
+			t.Fatalf("expected dismissed state, got %+v", dismissed)
+		}
+	})
+
+	// 4. Withdrawal with source_comment_id of a near-limit pending form succeeds.
+	t.Run("withdraw near-limit form", func(t *testing.T) {
+		issueID := dbfx.Issue(t, "Form withdraw near limit", testutil.Cols{"metadata": existingMeta})
+		sourceCommentID := dbfx.Comment(t, issueID, "Resolved in thread.")
+		var pending DecisionResponse
+		testutil.Call(t, testHandler.CreateIssueDecision, decisionRequest(http.MethodPost, issueID, "", map[string]any{
+			"question":  "Approve rollout defaults?",
+			"kind":      "form",
+			"questions": acceptedQuestions,
+		})).Want(http.StatusCreated).JSON(&pending)
+
+		var withdrawn DecisionResponse
+		testutil.Call(t, testHandler.WithdrawIssueDecision, decisionRequest(http.MethodPost, issueID, "/withdraw", map[string]string{
+			"decision_id":       pending.ID,
+			"reason":            "Owner confirmed defaults in comment.",
+			"source_comment_id": sourceCommentID,
+		})).Want(http.StatusOK).JSON(&withdrawn)
+		if withdrawn.State != "withdrawn" || withdrawn.SourceCommentID != sourceCommentID {
+			t.Fatalf("expected withdrawn state with source_comment_id, got %+v", withdrawn)
+		}
+	})
+
+	// 5. Terminal issue transition auto-withdraws a near-limit pending form without rolling back status change.
+	t.Run("terminal issue transition auto-withdraws near-limit form", func(t *testing.T) {
+		issueID := dbfx.Issue(t, "Form auto-close near limit", testutil.Cols{"status": "blocked", "metadata": existingMeta})
+		var pending DecisionResponse
+		testutil.Call(t, testHandler.CreateIssueDecision, decisionRequest(http.MethodPost, issueID, "", map[string]any{
+			"question":  "Approve rollout defaults?",
+			"kind":      "form",
+			"questions": acceptedQuestions,
+		})).Want(http.StatusCreated).JSON(&pending)
+
+		updateReq := testutil.WithURLParams(newRequest(http.MethodPut, "/api/issues/"+issueID, map[string]string{"status": "done"}), "id", issueID)
+		testutil.Call(t, testHandler.UpdateIssue, updateReq).Want(http.StatusOK)
+
+		issue, err := testHandler.Queries.GetIssue(t.Context(), parseUUID(issueID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if issue.Status != "done" {
+			t.Fatalf("expected issue status done, got %q", issue.Status)
+		}
+		if got := parseIssueMetadata(issue.Metadata)["decision.state"]; got != "withdrawn" {
+			t.Fatalf("expected decision.state=withdrawn on terminal issue transition, got %q", got)
+		}
+	})
+}

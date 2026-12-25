@@ -1,6 +1,19 @@
 import { z } from "zod";
 import { CommentTriggerOutcomeSchema } from "../api/schemas";
 
+export const DecisionQuestionOptionSchema = z.object({
+  label: z.string().trim().min(1),
+  description: z.string().default(""),
+  recommended: z.boolean().default(false),
+});
+
+export const DecisionQuestionSchema = z.object({
+  id: z.string().trim().min(1),
+  title: z.string().trim().min(1),
+  options: z.array(DecisionQuestionOptionSchema).min(2).max(8)
+    .refine((opts) => new Set(opts.map((opt) => opt.label.toLowerCase())).size === opts.length),
+});
+
 export const DecisionSchema = z.object({
   id: z.string().min(1),
   issue_id: z.string().min(1),
@@ -9,9 +22,12 @@ export const DecisionSchema = z.object({
   issue_status: z.string().default(""),
   owner_id: z.string().min(1),
   question: z.string().min(1),
-  kind: z.enum(["go_nogo", "input", "choice", "unknown"]).catch("unknown"),
+  kind: z.enum(["go_nogo", "input", "choice", "form", "unknown"]).catch("unknown"),
   options: z.array(z.string().trim().min(1)).min(2).max(10)
     .refine((labels) => new Set(labels.map((label) => label.toLowerCase())).size === labels.length)
+    .optional().catch(undefined),
+  questions: z.array(DecisionQuestionSchema).min(1).max(8)
+    .refine((qs) => new Set(qs.map((q) => q.id.toLowerCase())).size === qs.length)
     .optional().catch(undefined),
   state: z.enum(["pending", "answered", "dismissed", "withdrawn", "unknown"]).catch("unknown"),
   requested_at: z.string(),
@@ -43,10 +59,24 @@ export const DecisionPageSchema = z.object({
   next_cursor: z.string(),
 });
 
+export type DecisionQuestionOption = z.infer<typeof DecisionQuestionOptionSchema>;
+export type DecisionQuestion = z.infer<typeof DecisionQuestionSchema>;
 export type Decision = z.infer<typeof DecisionSchema>;
 export type DecisionPage = z.infer<typeof DecisionPageSchema>;
 export type DecisionState = "pending" | "history" | "answered" | "dismissed" | "withdrawn";
-export type DecisionKind = "go_nogo" | "input" | "choice";
+export type DecisionKind = "go_nogo" | "input" | "choice" | "form";
+
+export interface RequestDecisionQuestionOption {
+  label: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+export interface RequestDecisionQuestion {
+  id?: string;
+  title: string;
+  options: RequestDecisionQuestionOption[];
+}
 
 export interface RequestDecision {
   issueId: string;
@@ -54,6 +84,7 @@ export interface RequestDecision {
   question: string;
   kind: DecisionKind;
   options?: string[];
+  questions?: RequestDecisionQuestion[];
   context?: string;
   recommendation?: string;
   recommendedChoice?: string;

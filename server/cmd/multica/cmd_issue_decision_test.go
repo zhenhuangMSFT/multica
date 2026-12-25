@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,6 +17,7 @@ func decisionTestCmd() *cobra.Command {
 	cmd.Flags().String("owner", "", "")
 	cmd.Flags().String("kind", "go_nogo", "")
 	cmd.Flags().StringArray("option", nil, "")
+	cmd.Flags().String("questions-file", "", "")
 	cmd.Flags().String("question", "", "")
 	cmd.Flags().String("question-file", "", "")
 	cmd.Flags().String("output", "json", "")
@@ -71,15 +74,66 @@ func TestRunIssueDecisionRequest(t *testing.T) {
 }
 
 func TestRunIssueDecisionRequestValidatesBeforeSending(t *testing.T) {
-	for _, kind := range []string{"go_nogo", "future"} {
+	for _, kind := range []string{"go_nogo", "future", "form"} {
 		cmd := decisionTestCmd()
 		_ = cmd.Flags().Set("kind", kind)
-		if kind == "future" {
+		if kind == "future" || kind == "form" {
 			_ = cmd.Flags().Set("question", "Q")
 		}
 		if err := runIssueDecisionRequest(cmd, []string{testIssueUUID}); err == nil {
-			t.Fatal("invalid request accepted")
+			t.Fatalf("invalid request accepted for kind=%s", kind)
 		}
+	}
+}
+
+func TestRunIssueDecisionRequestFormQuestionsFile(t *testing.T) {
+	tmp := t.TempDir()
+	origDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origDir) })
+
+	qPath := filepath.Join(tmp, "questions.json")
+	payload := `[{"id":"relay","title":"Escalation policy","options":[{"label":"Auto-advance","description":"After 4h","recommended":true},{"label":"Manual"}]}]`
+	if err := os.WriteFile(qPath, []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/issues/" + testIssueUUID:
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": testIssueUUID, "identifier": "TEST-1", "title": "Ship"})
+		case "POST /api/issues/" + testIssueUUID + "/decision":
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "decision-form-1", "state": "pending", "owner_id": "member-1",
+				"question": body["question"], "questions": body["questions"],
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+	t.Setenv("MULTICA_TOKEN", "test-token")
+
+	cmd := decisionTestCmd()
+	_ = cmd.Flags().Set("owner", "member-1")
+	_ = cmd.Flags().Set("kind", "form")
+	_ = cmd.Flags().Set("question", "Confirm rollout defaults")
+	_ = cmd.Flags().Set("questions-file", "questions.json")
+	out, err := captureStdout(t, func() error { return runIssueDecisionRequest(cmd, []string{testIssueUUID}) })
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if body["kind"] != "form" || !strings.Contains(out, "decision-form-1") || !strings.Contains(out, "Auto-advance") {
+		t.Fatalf("unexpected form request/response: body=%v out=%s", body, out)
 	}
 }
 

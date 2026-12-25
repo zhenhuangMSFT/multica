@@ -14,7 +14,15 @@ When offering alternatives, register them as structured choices, not just prose:
 multica issue decision request <issue-id> --owner <member-user-id> --kind choice --question "Which audience?" --option "Internal" --option "Partners" --option "Everyone" --output json
 ```
 
-Supply 2–10 distinct single-line labels (up to 200 UTF-8 bytes each). Nothing is preselected. The member selects one option, optionally adds a note, and submits. The answer is the selected label, not its position. The server rejects unlisted answers. Existing prose is not parsed into options.
+Supply 2–10 distinct single-line labels (up to 200 UTF-8 bytes each). When `--recommended-choice` matches an option, the UI highlights and pre-selects it; otherwise nothing is preselected. The member selects one option, optionally adds a note, and submits. The answer is the selected label, not its position. The server rejects unlisted answers. Existing prose is not parsed into options.
+
+When a decision bundles multiple related design tradeoffs, use `--kind form` with `--questions-file <file>` (a UTF-8 JSON array of 1–8 questions inside the current working directory):
+
+```text
+multica issue decision request <issue-id> --owner <member-user-id> --kind form --question "Approve rollout defaults" --questions-file ./questions.json --output json
+```
+
+Each question has an optional `id` (auto-assigned `q1`..`qN` if omitted), a `title` (up to 240 bytes), and 2–8 distinct `options` (`label`, optional 1-line `description`, and optional `recommended: true` on at most one option per question). Recommended options are pre-selected as radio cards so the owner can confirm defaults in one click or override any question, plus an optional free-text note. The recorded `decision.answer` is a canonical JSON object mapping each question `id` to its selected `label`, and the issue receipt formats it as a numbered list.
 
 Use `--kind input` for a written answer. The UTF-8 question file must be inside the current working directory. `--question` is an alternative. Include `--context`, `--recommendation`, and `--consequences` when needed to decide safely; context defaults to an excerpt of the issue description. Each is limited to 1200 bytes.
 
@@ -31,10 +39,18 @@ An answer does not change issue status, assign work, merge, or deploy. It is not
 All endpoints require authentication and workspace membership.
 
 - `GET /api/decisions?state=pending|answered&after=<cursor>` lists the caller's requests in the selected workspace, 50 per page. The response contains `items` and opaque `next_cursor` (empty at the end). History pagination distinguishes multiple decisions on one issue.
-- `POST /api/issues/{id}/decision` accepts `owner_id`, `question`, `kind` (`go_nogo`, `input`, or `choice`), and optional `context`, `recommendation`, `consequences`. Only `choice` takes an `options` array of labels, in display order. Human callers may omit `owner_id` to request their own decision; agents must provide it.
-- `POST /api/issues/{id}/decision/respond` accepts `decision_id`, `answer`, and optional `note`. Go/no-go answers are `go` or `no_go`; input answers must be nonempty.
+- `POST /api/issues/{id}/decision` accepts `owner_id`, `question`, `kind` (`go_nogo`, `input`, `choice`, or `form`), and optional `context`, `recommendation`, `consequences`. Only `choice` takes an `options` array of labels, in display order; only `form` takes a `questions` array of 1–8 structured questions with `options` (`label`, optional `description`, optional `recommended`). Human callers may omit `owner_id` to request their own decision; agents must provide it.
+- `POST /api/issues/{id}/decision/respond` accepts `decision_id`, `answer`, and optional `note`. Go/no-go answers are `go` or `no_go`; input answers must be nonempty; form answers must be a **JSON-encoded string** (up to 4,000 bytes) mapping every question `id` to one of its listed option labels:
 
-The current request uses reserved `decision.*` primitive keys in existing issue metadata; immutable system-comment snapshots preserve answered history. Generic metadata set/delete and comment edit/delete cannot forge or alter decision state/receipts. No schema migration is required. The existing 50-key and 8KB metadata limits apply; questions, answers and notes each have a 2000-byte limit.
+```json
+{
+  "decision_id": "<uuid>",
+  "answer": "{\"q1\":\"Auto-advance after 4h\",\"q2\":\"Staging first\"}",
+  "note": "Keep staging gate for 24h"
+}
+```
+
+The current request uses reserved `decision.*` primitive keys in existing issue metadata; immutable system-comment snapshots preserve answered history. Generic metadata set/delete and comment edit/delete cannot forge or alter decision state/receipts. No schema migration is required. The existing 50-key and 8KB metadata limits apply; questions and notes each have a 2,000-byte limit, and answers have a 2,000-byte limit (`4,000` bytes for `form`). **The metadata budget covers the whole decision lifecycle, not just the pending request**: creation runs a snapshot preflight against the issue's existing metadata to reserve space for the largest canonical answer, terminal timestamps/closure keys, and note headroom (it is not a persistent lock against later unrelated metadata writes), and note/reason limits reflect remaining metadata space on that issue.
 
 Agents can inspect answers using `multica issue metadata list`, filter using `--metadata decision.state=answered`, or use existing metadata-condition wakeups. New requests and responses publish the existing `issue_metadata:changed` event; clients refresh on changes and reconnect.
 

@@ -785,6 +785,7 @@ export class ApiClient {
     const raw = await this.fetch<unknown>(`/api/issues/${encodeURIComponent(data.issueId)}/decision`, {
       method: "POST",
       body: JSON.stringify({ owner_id: data.ownerId, question: data.question, kind: data.kind, options: data.options,
+        questions: data.questions,
         context: data.context, recommendation: data.recommendation, recommended_choice: data.recommendedChoice, consequences: data.consequences }),
     });
     const parsed = parseWithFallback(raw, DecisionSchema.nullable(), null, { endpoint: "POST /api/issues/{id}/decision" });

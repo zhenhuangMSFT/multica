@@ -443,3 +443,76 @@ it("shows canonical recommended_choice alongside reviewer position when prose is
   fireEvent.click(screen.getByRole("button", { name: "History" }));
   await screen.findByText(inbox.decisions.answered_consensus);
 });
+
+it("renders multi-question form decisions with pre-selected recommended defaults, allows overrides, and formats answered history", async () => {
+  const formQuestions = [
+    {
+      id: "relay",
+      title: "Escalation policy",
+      options: [
+        { label: "Auto-advance after 4h", description: "Up to 3 rounds per head", recommended: true },
+        { label: "Manual follow-up", description: "Single ping only", recommended: false },
+      ],
+    },
+    {
+      id: "scope",
+      title: "Rollout scope",
+      options: [
+        { label: "Pilot only", description: "Safest initial blast radius", recommended: true },
+        { label: "All workspaces", description: "Immediate global rollout", recommended: false },
+      ],
+    },
+  ];
+  vi.spyOn(api, "listDecisions").mockImplementation(async (state) => ({
+    items: state === "pending"
+      ? [{
+          ...decision,
+          id: "decision-form-1",
+          question: "Approve rollout defaults",
+          kind: "form",
+          questions: formQuestions,
+        }]
+      : [{
+          ...decision,
+          id: "decision-form-1",
+          question: "Approve rollout defaults",
+          kind: "form",
+          questions: formQuestions,
+          state: "answered",
+          answer: JSON.stringify({ relay: "Auto-advance after 4h", scope: "All workspaces" }),
+        }],
+    next_cursor: "",
+  }));
+  const write = vi.spyOn(api, "answerDecision").mockResolvedValue({
+    ...decision,
+    id: "decision-form-1",
+    kind: "form",
+    questions: formQuestions,
+    state: "answered",
+    answer: JSON.stringify({ relay: "Auto-advance after 4h", scope: "All workspaces" }),
+  });
+
+  renderPage();
+  const card = (await screen.findByText("Approve rollout defaults")).closest("article")!;
+  expect(within(card).getByLabelText(/Auto-advance after 4h/)).toBeChecked();
+  expect(within(card).getByLabelText(/Pilot only/)).toBeChecked();
+  expect(within(card).getByText("Up to 3 rounds per head")).toBeInTheDocument();
+  expect(within(card).queryByRole("button", { name: inbox.decisions.help_decide })).toBeNull();
+
+  fireEvent.click(within(card).getByLabelText(/All workspaces/));
+  fireEvent.change(within(card).getByLabelText(inbox.decisions.additional_notes), { target: { value: "Monitor error rate" } });
+  fireEvent.click(within(card).getByRole("button", { name: inbox.decisions.confirm_and_submit }));
+
+  await screen.findByText(inbox.decisions.saved);
+  expect(write).toHaveBeenCalledWith({
+    issueId: "issue-1",
+    decisionId: "decision-form-1",
+    answer: JSON.stringify({ relay: "Auto-advance after 4h", scope: "All workspaces" }),
+    note: "Monitor error rate",
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "History" }));
+  await screen.findByText("1. Escalation policy:");
+  expect(screen.getByText("Auto-advance after 4h")).toBeInTheDocument();
+  expect(screen.getByText("All workspaces")).toBeInTheDocument();
+});

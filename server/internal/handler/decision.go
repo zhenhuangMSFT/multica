@@ -30,9 +30,10 @@ type DecisionResponse struct {
 	IssueStatus       string                  `json:"issue_status,omitempty"`
 	OwnerID           string                  `json:"owner_id"`
 	Question          string                  `json:"question"`
-	Kind              string                  `json:"kind"`
-	Options           []string                `json:"options,omitempty"`
-	State             string                  `json:"state"`
+	Kind              string                      `json:"kind"`
+	Options           []string                    `json:"options,omitempty"`
+	Questions         []protocol.DecisionQuestion `json:"questions,omitempty"`
+	State             string                      `json:"state"`
 	RequestedAt       string                  `json:"requested_at"`
 	RequestedBy       string                  `json:"requested_by"`
 	Context           string                  `json:"context"`
@@ -79,9 +80,13 @@ func decisionFromMetadata(issueID, identifier, title string, metadata map[string
 	if text("kind") == "choice" && text("options") != "" {
 		options = strings.Split(text("options"), "\n")
 	}
+	var questions []protocol.DecisionQuestion
+	if text("kind") == "form" && text("questions") != "" {
+		questions = protocol.ParseDecisionQuestions(text("questions"))
+	}
 	return DecisionResponse{
-		Options: options,
-		ID:      text("id"), IssueID: issueID, Identifier: identifier, Title: title,
+		Options: options, Questions: questions,
+		ID: text("id"), IssueID: issueID, Identifier: identifier, Title: title,
 		OwnerID: text("owner_id"), Question: text("question"), Kind: text("kind"),
 		State: text("state"), RequestedAt: text("requested_at"), RequestedBy: text("requested_by"),
 		Answer: text("answer"), Note: text("note"), RespondedAt: text("responded_at"),
@@ -182,13 +187,14 @@ func (h *Handler) CreateIssueDecision(w http.ResponseWriter, r *http.Request) {
 		OwnerID           string   `json:"owner_id"`
 		Question          string   `json:"question"`
 		Kind              string   `json:"kind"`
-		Options           []string `json:"options"`
-		Context           string   `json:"context"`
-		Recommendation    string   `json:"recommendation"`
-		RecommendedChoice string   `json:"recommended_choice"`
-		Consequences      string   `json:"consequences"`
+		Options           []string                    `json:"options"`
+		Questions         []protocol.DecisionQuestion `json:"questions"`
+		Context           string                      `json:"context"`
+		Recommendation    string                      `json:"recommendation"`
+		RecommendedChoice string                      `json:"recommended_choice"`
+		Consequences      string                      `json:"consequences"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -198,6 +204,11 @@ func (h *Handler) CreateIssueDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	options, err := protocol.NormalizeDecisionOptions(req.Kind, req.Options)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	questions, err := protocol.NormalizeDecisionQuestions(req.Kind, req.Questions)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -269,9 +280,23 @@ func (h *Handler) CreateIssueDecision(w http.ResponseWriter, r *http.Request) {
 		fields["decision.reviewer_note"] = ""
 		fields["decision.reviewed_at"] = ""
 	}
-	// Issue metadata is scalar. Clear previous choices on non-choice follow-ups.
+	// Issue metadata is scalar. Clear previous choices/questions on follow-ups.
 	if len(options) > 0 || current.Kind == "choice" {
 		fields["decision.options"] = strings.Join(options, "\n")
+	}
+	if len(questions) > 0 {
+		encodedQuestions, err := json.Marshal(questions)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to encode decision questions")
+			return
+		}
+		fields["decision.questions"] = string(encodedQuestions)
+	} else if current.Kind == "form" {
+		fields["decision.questions"] = ""
+	}
+	if err := checkDecisionLifecycleMetadataBudget(parseIssueMetadata(issue.Metadata), fields, req.Kind, options, questions); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	patch, err := json.Marshal(fields)
 	if err != nil {
@@ -331,30 +356,181 @@ func (h *Handler) CreateIssueDecision(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, decisionFromMetadata(uuidToString(issue.ID), "", issue.Title, metadata))
 }
 
-func validateDecisionAnswer(current DecisionResponse, answer, note string, writeIn bool) error {
-	if len(note) > 2000 || len(answer) > 2000 {
-		return errors.New("answer and note must not exceed 2000 bytes")
+const (
+	issueMetadataMaxBytes         = 8192
+	decisionTimestampReserveBytes = 35  // RFC3339Nano UTC timestamp
+	decisionClosedByReserveBytes  = 44  // "member:" + 36-byte UUID (or "system:issue_status")
+	decisionSourceCommentReserve  = 36  // UUID
+	decisionMinLifecycleNoteBytes = 128 // guarantees brief note/withdrawal reason and auto-close
+	decisionJSONBAlignmentMargin  = 32  // safety cushion for PostgreSQL JSONB varlena/numeric alignment
+)
+
+func cloneMetadataMap(src map[string]any) map[string]any {
+	dst := make(map[string]any, len(src)+16)
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+// estimateIssueMetadataJSONBBytes returns a conservative upper bound on
+// PostgreSQL's pg_column_size(metadata) for a flat primitive JSONB object.
+func estimateIssueMetadataJSONBBytes(metadata map[string]any) int {
+	// 4-byte varlena header + 4-byte JsonbContainer header
+	total := 8
+	for k, v := range metadata {
+		// 4-byte key JEntry + 4-byte value JEntry + UTF-8 key bytes
+		total += 8 + len(k)
+		switch val := v.(type) {
+		case string:
+			total += len(val)
+		case bool, nil:
+			// stored inline in JEntry
+		case float64, int, int64, json.Number:
+			total += 20
+		default:
+			if raw, err := json.Marshal(val); err == nil {
+				total += len(raw) + 16
+			} else {
+				total += 64
+			}
+		}
+	}
+	return total
+}
+
+func maxCanonicalFormAnswer(questions []protocol.DecisionQuestion) (string, error) {
+	worst := make(map[string]string, len(questions))
+	for _, q := range questions {
+		longestLabel := ""
+		longestEncoded := -1
+		for _, opt := range q.Options {
+			raw, err := json.Marshal(opt.Label)
+			if err != nil {
+				return "", err
+			}
+			if len(raw) > longestEncoded {
+				longestEncoded = len(raw)
+				longestLabel = opt.Label
+			}
+		}
+		worst[q.ID] = longestLabel
+	}
+	raw, err := json.Marshal(worst)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// checkDecisionLifecycleMetadataBudget ensures an accepted pending decision
+// leaves enough room in the 8,192-byte issue metadata JSONB cap for every
+// terminal transition (largest canonical answer, dismissal, manual withdrawal,
+// and automatic withdrawal on issue closure).
+func checkDecisionLifecycleMetadataBudget(existing map[string]any, pendingFields map[string]string, kind string, options []string, questions []protocol.DecisionQuestion) error {
+	base := cloneMetadataMap(existing)
+	for k, v := range pendingFields {
+		base[k] = v
+	}
+
+	// 1. Worst-case answered state.
+	answered := cloneMetadataMap(base)
+	answered["decision.state"] = "answered"
+	answered["decision.responded_at"] = strings.Repeat("0", decisionTimestampReserveBytes)
+	answered["decision.note"] = strings.Repeat("n", decisionMinLifecycleNoteBytes)
+	switch kind {
+	case "form":
+		worstAnswer, err := maxCanonicalFormAnswer(questions)
+		if err != nil {
+			return errors.New("failed to estimate form answer size")
+		}
+		if len(worstAnswer) > 4000 {
+			return errors.New("form questions can produce an answer exceeding the 4000-byte limit; shorten question IDs or option labels")
+		}
+		answered["decision.answer"] = worstAnswer
+	case "choice":
+		longest := ""
+		for _, opt := range options {
+			if len(opt) > len(longest) {
+				longest = opt
+			}
+		}
+		answered["decision.answer"] = longest
+	case "go_nogo":
+		answered["decision.answer"] = "no_go"
+	case "input":
+		answered["decision.answer"] = strings.Repeat("a", decisionMinLifecycleNoteBytes)
+	}
+	if size := estimateIssueMetadataJSONBBytes(answered) + decisionJSONBAlignmentMargin; size > issueMetadataMaxBytes {
+		return fmt.Errorf("decision exceeds the issue metadata budget by %d bytes once the largest answer and lifecycle fields are reserved; shorten questions, descriptions, or context", size-issueMetadataMaxBytes)
+	}
+
+	// 2. Worst-case closed state (dismissal, withdrawal with source_comment_id, or auto-withdraw on issue close).
+	closed := cloneMetadataMap(base)
+	closed["decision.state"] = "withdrawn"
+	closed["decision.answer"] = ""
+	closed["decision.responded_at"] = strings.Repeat("0", decisionTimestampReserveBytes)
+	closed["decision.closed_by"] = strings.Repeat("c", decisionClosedByReserveBytes)
+	closed["decision.source_comment_id"] = strings.Repeat("s", decisionSourceCommentReserve)
+	closed["decision.note"] = strings.Repeat("n", decisionMinLifecycleNoteBytes)
+	if size := estimateIssueMetadataJSONBBytes(closed) + decisionJSONBAlignmentMargin; size > issueMetadataMaxBytes {
+		return fmt.Errorf("decision exceeds the issue metadata budget by %d bytes once closure metadata is reserved; shorten questions, descriptions, or context", size-issueMetadataMaxBytes)
+	}
+	return nil
+}
+
+func availableDecisionNoteBytes(existing map[string]any, patchFields map[string]string) int {
+	merged := cloneMetadataMap(existing)
+	for k, v := range patchFields {
+		merged[k] = v
+	}
+	merged["decision.note"] = ""
+	remaining := issueMetadataMaxBytes - (estimateIssueMetadataJSONBBytes(merged) + decisionJSONBAlignmentMargin)
+	if remaining < 0 {
+		return 0
+	}
+	if remaining > 2000 {
+		return 2000
+	}
+	return remaining
+}
+
+func validateDecisionAnswer(current DecisionResponse, answer, note string, writeIn bool) (string, error) {
+	maxAnswerBytes := 2000
+	if current.Kind == "form" {
+		maxAnswerBytes = 4000
+	}
+	if len(note) > 2000 || len(answer) > maxAnswerBytes {
+		return "", errors.New("answer and note must not exceed allowed size")
 	}
 	if writeIn && current.Kind != "choice" {
-		return errors.New("write-in answers are only available for choice decisions")
+		return "", errors.New("write-in answers are only available for choice decisions")
 	}
 	switch current.Kind {
 	case "choice":
 		if len(current.Options) < 2 || answer == "" || (!writeIn && !slices.Contains(current.Options, answer)) {
-			return errors.New("select a listed option or enter a write-in answer")
+			return "", errors.New("select a listed option or enter a write-in answer")
 		}
+		return answer, nil
 	case "go_nogo":
 		if answer != "go" && answer != "no_go" {
-			return errors.New("answer must be go or no_go")
+			return "", errors.New("answer must be go or no_go")
 		}
+		return answer, nil
 	case "input":
 		if strings.TrimSpace(answer) == "" {
-			return errors.New("input is required")
+			return "", errors.New("input is required")
 		}
+		return answer, nil
+	case "form":
+		canonical, _, err := protocol.ValidateFormDecisionAnswer(current.Questions, answer)
+		if err != nil {
+			return "", err
+		}
+		return canonical, nil
 	default:
-		return errors.New("unknown decision kind")
+		return "", errors.New("unknown decision kind")
 	}
-	return nil
 }
 
 func (h *Handler) RespondToIssueDecision(w http.ResponseWriter, r *http.Request) {
@@ -369,7 +545,7 @@ func (h *Handler) RespondToIssueDecision(w http.ResponseWriter, r *http.Request)
 		WriteIn    bool   `json:"write_in"`
 		Note       string `json:"note"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -396,14 +572,20 @@ func (h *Handler) RespondToIssueDecision(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	req.Answer, req.Note = strings.TrimSpace(req.Answer), strings.TrimSpace(req.Note)
-	if err := validateDecisionAnswer(current, req.Answer, req.Note, req.WriteIn); err != nil {
+	canonicalAnswer, err := validateDecisionAnswer(current, req.Answer, req.Note, req.WriteIn)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	patch, err := json.Marshal(map[string]string{
-		"decision.state": "answered", "decision.answer": req.Answer, "decision.note": req.Note,
+	patchFields := map[string]string{
+		"decision.state": "answered", "decision.answer": canonicalAnswer, "decision.note": req.Note,
 		"decision.responded_at": time.Now().UTC().Format(time.RFC3339Nano),
-	})
+	}
+	if maxNote := availableDecisionNoteBytes(parseIssueMetadata(issue.Metadata), patchFields); len(req.Note) > maxNote {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("note exceeds remaining issue metadata space (max %d bytes for this decision)", maxNote))
+		return
+	}
+	patch, err := json.Marshal(patchFields)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to encode decision response")
 		return
@@ -489,11 +671,16 @@ func (h *Handler) DismissIssueDecision(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "reason must not exceed 2000 bytes")
 		return
 	}
-	patch, err := json.Marshal(map[string]string{
+	patchFields := map[string]string{
 		"decision.state": "dismissed", "decision.answer": "", "decision.note": req.Reason,
 		"decision.responded_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"decision.closed_by":    "member:" + userID,
-	})
+	}
+	if maxReason := availableDecisionNoteBytes(parseIssueMetadata(issue.Metadata), patchFields); len(req.Reason) > maxReason {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("reason exceeds remaining issue metadata space (max %d bytes for this decision)", maxReason))
+		return
+	}
+	patch, err := json.Marshal(patchFields)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to encode decision dismissal")
 		return
@@ -598,6 +785,10 @@ func (h *Handler) WithdrawIssueDecision(w http.ResponseWriter, r *http.Request) 
 	}
 	if req.SourceCommentID != "" {
 		fields["decision.source_comment_id"] = req.SourceCommentID
+	}
+	if maxReason := availableDecisionNoteBytes(parseIssueMetadata(issue.Metadata), fields); len(req.Reason) > maxReason {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("reason exceeds remaining issue metadata space (max %d bytes for this decision)", maxReason))
+		return
 	}
 	patch, err := json.Marshal(fields)
 	if err != nil {
@@ -737,6 +928,10 @@ func (h *Handler) RequestDecisionHelp(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.DecisionID == "" || current.ID != req.DecisionID || current.State != "pending" {
 		writeError(w, http.StatusConflict, "decision changed or is no longer pending; refresh before requesting review")
+		return
+	}
+	if current.Kind == "form" {
+		writeError(w, http.StatusBadRequest, "help me decide is not yet supported for multi-question form decisions")
 		return
 	}
 	if current.ReviewState == "pending" {
@@ -892,7 +1087,15 @@ func (h *Handler) SubmitDecisionReview(w http.ResponseWriter, r *http.Request) {
 	}
 	actorType, actorID := h.resolveActor(r, userID, uuidToString(issue.WorkspaceID))
 	current := decisionFromMetadata(uuidToString(issue.ID), "", issue.Title, parseIssueMetadata(issue.Metadata))
-	if current.ID == "" || current.ID != req.DecisionID || current.State != "pending" || current.ReviewState != "pending" || current.ReviewID != req.ReviewID {
+	if current.ID == "" || current.ID != req.DecisionID || current.State != "pending" {
+		writeError(w, http.StatusConflict, "no matching pending decision review; refresh before retrying")
+		return
+	}
+	if current.Kind == "form" {
+		writeError(w, http.StatusBadRequest, "decision review is not supported for multi-question form decisions")
+		return
+	}
+	if current.ReviewState != "pending" || current.ReviewID != req.ReviewID {
 		writeError(w, http.StatusConflict, "no matching pending decision review; refresh before retrying")
 		return
 	}
@@ -900,7 +1103,7 @@ func (h *Handler) SubmitDecisionReview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "only the designated reviewer agent can submit this decision review")
 		return
 	}
-	if err := validateDecisionAnswer(current, req.Choice, req.Reasoning, false); err != nil {
+	if _, err := validateDecisionAnswer(current, req.Choice, req.Reasoning, false); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

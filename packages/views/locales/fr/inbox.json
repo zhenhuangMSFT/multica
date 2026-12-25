@@ -55,7 +55,10 @@
     "help_decide_disagreed": "Les agents ne sont pas d'accord — votre arbitrage est requis",
     "help_decide_reviewed": "Second avis reçu — votre choix est requis",
     "help_decide_reviewer_position": "Relecteur ({{agent}})",
-    "answered_consensus": "Résolu par consensus d'agents"
+    "answered_consensus": "Résolu par consensus d'agents",
+    "recommended": "Recommandé",
+    "confirm_and_submit": "Confirmer et envoyer",
+    "additional_notes": "Notes ou ajustements supplémentaires (facultatif)"
   },
   "page": {
     "title": "Boîte de réception",

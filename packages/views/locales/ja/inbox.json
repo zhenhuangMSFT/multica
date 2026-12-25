@@ -55,7 +55,10 @@
     "help_decide_disagreed": "エージェント間の意見が分かれました — 最終判断が必要です",
     "help_decide_reviewed": "セカンドオピニオンが届きました — 最終判断が必要です",
     "help_decide_reviewer_position": "レビュー担当 ({{agent}})",
-    "answered_consensus": "エージェント合意で解決"
+    "answered_consensus": "エージェント合意で解決",
+    "recommended": "推奨",
+    "confirm_and_submit": "確認して送信",
+    "additional_notes": "補足メモや微調整（任意）"
   },
   "page": {
     "title": "インボックス",
