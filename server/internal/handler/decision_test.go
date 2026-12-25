@@ -1232,26 +1232,26 @@ func TestDecisionHelpDecideAuthorizationAndValidation(t *testing.T) {
 	})).Want(http.StatusForbidden)
 }
 
-func buildNearLimitFormQuestions(labelLen, descLen int) []map[string]any {
+func buildNearLimitFormQuestions(defaultLabelLen, longestLabelLen, descLen int) []map[string]any {
 	questions := make([]map[string]any, 0, 8)
 	for i := 1; i <= 8; i++ {
-		prefix := "Opt \"<" + string(rune('A'+i-1)) + ">\" "
-		padLabel := func(suffix string) string {
-			s := prefix + suffix
-			if len(s) < labelLen {
-				s += strings.Repeat("x", labelLen-len(s))
+		letter := string(rune('A' + i - 1))
+		pad := func(base string, target int) string {
+			if len(base) < target {
+				base += strings.Repeat("x", target-len(base))
 			}
-			return s
+			return base
 		}
+		midLen := (defaultLabelLen + longestLabelLen) / 2
 		desc := strings.Repeat("d", descLen)
 		questions = append(questions, map[string]any{
 			"id":    "q" + string(rune('0'+i)),
 			"title": "Decision question " + string(rune('0'+i)),
 			"options": []map[string]any{
-				{"label": padLabel("default-"), "description": desc, "recommended": true},
-				{"label": padLabel("override-1-"), "description": desc},
-				{"label": padLabel("override-2-"), "description": desc},
-				{"label": padLabel("longest-override-3-"), "description": desc},
+				{"label": pad("Default "+letter+" ", defaultLabelLen), "description": desc, "recommended": true},
+				{"label": pad("Option "+letter+"-1 ", midLen), "description": desc},
+				{"label": pad("Option "+letter+"-2 ", midLen), "description": desc},
+				{"label": pad(`Override "`+letter+`"\<long> `, longestLabelLen), "description": desc},
 			},
 		})
 	}
@@ -1261,15 +1261,79 @@ func buildNearLimitFormQuestions(labelLen, descLen int) []map[string]any {
 func TestDecisionFormLifecycleAndMetadataBudget(t *testing.T) {
 	existingMeta := testutil.Raw(`'{"pipeline_status":"waiting","pr_number":431,"owner_tag":"pilot-431-budget-check"}'::jsonb`)
 
-	// 1. Near-limit form that would fit pending alone (~8KB) but cannot fit largest canonical answer + lifecycle reserve
-	//    must be rejected at creation with 400 and leave no pending decision in metadata.
-	t.Run("rejects near-limit form without pending write", func(t *testing.T) {
+	// 1. Near-limit form whose pending JSONB fits <= 8192 bytes in PostgreSQL, but whose longest canonical
+	//    answer pushes pg_column_size > 8192 even without a note, must be rejected by the lifecycle preflight
+	//    with 400 and leave existing metadata unchanged without writing a pending decision.
+	t.Run("rejects near-limit form straddling 8192-byte cap without pending write", func(t *testing.T) {
 		issueID := dbfx.Issue(t, "Form over lifecycle budget", testutil.Cols{"metadata": existingMeta})
+		straddlingQuestions := buildNearLimitFormQuestions(24, 80, 122)
+
+		// Verify with PostgreSQL's own pg_column_size that pending fits (<= 8192) while answered overflows (> 8192).
+		rawQuestions, err := json.Marshal(straddlingQuestions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		longestAnswers := make(map[string]string, len(straddlingQuestions))
+		for _, q := range straddlingQuestions {
+			opts := q["options"].([]map[string]any)
+			longestAnswers[q["id"].(string)] = opts[len(opts)-1]["label"].(string)
+		}
+		rawLongestAnswer, err := json.Marshal(longestAnswers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const sampleTS = "2026-12-25T09:30:00.123456789Z"
+		pendingMeta := map[string]any{
+			"pipeline_status":       "waiting",
+			"pr_number":             431,
+			"owner_tag":             "pilot-431-budget-check",
+			"decision.id":           uuid.NewString(),
+			"decision.state":        "pending",
+			"decision.kind":         "form",
+			"decision.owner_id":     testUserID,
+			"decision.question":     "Approve all 8 defaults?",
+			"decision.questions":    string(rawQuestions),
+			"decision.requested_by": "member:" + testUserID,
+			"decision.requested_at": sampleTS,
+			"decision.answer":       "",
+			"decision.note":         "",
+			"decision.responded_at": "",
+			"decision.closed_by":    "",
+		}
+		answeredMeta := cloneMetadataMap(pendingMeta)
+		answeredMeta["decision.state"] = "answered"
+		answeredMeta["decision.answer"] = string(rawLongestAnswer)
+		answeredMeta["decision.responded_at"] = sampleTS
+
+		pendingJSON, err := json.Marshal(pendingMeta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answeredJSON, err := json.Marshal(answeredMeta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pendingBytes, answeredBytes int
+		if err := testPool.QueryRow(t.Context(),
+			`SELECT pg_column_size($1::jsonb), pg_column_size($2::jsonb)`,
+			string(pendingJSON), string(answeredJSON),
+		).Scan(&pendingBytes, &answeredBytes); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("straddling fixture pg_column_size: pending=%d answered=%d cap=%d", pendingBytes, answeredBytes, issueMetadataMaxBytes)
+		if pendingBytes > issueMetadataMaxBytes || answeredBytes <= issueMetadataMaxBytes {
+			t.Fatalf("expected fixture to straddle %d-byte JSONB cap, got pending=%d answered=%d", issueMetadataMaxBytes, pendingBytes, answeredBytes)
+		}
+
+		var errResp struct{ Error string }
 		testutil.Call(t, testHandler.CreateIssueDecision, decisionRequest(http.MethodPost, issueID, "", map[string]any{
 			"question":  "Approve all 8 defaults?",
 			"kind":      "form",
-			"questions": buildNearLimitFormQuestions(80, 105),
-		})).Want(http.StatusBadRequest)
+			"questions": straddlingQuestions,
+		})).Want(http.StatusBadRequest).JSON(&errResp)
+		if !strings.Contains(errResp.Error, "once the largest answer and lifecycle fields are reserved") {
+			t.Fatalf("expected lifecycle budget preflight error, got %q", errResp.Error)
+		}
 
 		issue, err := testHandler.Queries.GetIssue(t.Context(), parseUUID(issueID))
 		if err != nil {
@@ -1279,24 +1343,31 @@ func TestDecisionFormLifecycleAndMetadataBudget(t *testing.T) {
 		if _, exists := meta["decision.id"]; exists {
 			t.Fatalf("expected no pending decision written on rejection, got metadata: %+v", meta)
 		}
-		if meta["pipeline_status"] != "waiting" {
+		if meta["pipeline_status"] != "waiting" || meta["owner_tag"] != "pilot-431-budget-check" {
 			t.Fatalf("expected existing metadata preserved, got: %+v", meta)
 		}
 	})
 
-	// Helper for a near-limit form that passes the lifecycle budget check (8 questions x 4 options with escaped labels).
-	acceptedQuestions := buildNearLimitFormQuestions(80, 62)
+	// Helper for a near-limit form that passes the lifecycle budget check (shorter recommended default vs. longer escaped override).
+	acceptedQuestions := buildNearLimitFormQuestions(24, 80, 94)
 
-	// 2. Longest override answer (without note and with note), oversized-note rejection, receipt, history, and help-decide/review 400s.
-	t.Run("answer longest override with and without note plus receipt and history", func(t *testing.T) {
+	// 2. Both shorter recommended default and genuinely longer escaped override (each with and without note),
+	//    oversized-note rejection, receipt, history, and help-decide/review 400s.
+	t.Run("answer default and longest override with and without note plus receipt and history", func(t *testing.T) {
 		reviewer := createHandlerTestAgent(t, "Form Reviewer", nil)
-		for _, withNote := range []bool{false, true} {
-			name := "without_note"
-			if withNote {
-				name = "with_note"
-			}
-			t.Run(name, func(t *testing.T) {
-				issueID := dbfx.Issue(t, "Form answer "+name, testutil.Cols{"metadata": existingMeta})
+		cases := []struct {
+			name        string
+			pickLongest bool
+			withNote    bool
+		}{
+			{name: "default_without_note", pickLongest: false, withNote: false},
+			{name: "default_with_note", pickLongest: false, withNote: true},
+			{name: "longest_override_without_note", pickLongest: true, withNote: false},
+			{name: "longest_override_with_note", pickLongest: true, withNote: true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				issueID := dbfx.Issue(t, "Form answer "+tc.name, testutil.Cols{"metadata": existingMeta})
 				var pending DecisionResponse
 				testutil.Call(t, testHandler.CreateIssueDecision, decisionRequest(http.MethodPost, issueID, "", map[string]any{
 					"question":  "Approve rollout defaults?",
@@ -1315,14 +1386,28 @@ func TestDecisionFormLifecycleAndMetadataBudget(t *testing.T) {
 				reviewReq.Header.Set("X-Agent-ID", reviewer)
 				testutil.Call(t, testHandler.SubmitDecisionReview, reviewReq).Want(http.StatusBadRequest)
 
-				// Build the longest override answer across all 8 questions (with escaped chars in labels).
-				answers := make(map[string]string, len(pending.Questions))
+				// Verify the override label is genuinely longer than the recommended default.
+				defaultAnswers := make(map[string]string, len(pending.Questions))
+				longestAnswers := make(map[string]string, len(pending.Questions))
 				for _, q := range pending.Questions {
-					answers[q.ID] = q.Options[len(q.Options)-1].Label
+					defaultAnswers[q.ID] = q.Options[0].Label
+					longestAnswers[q.ID] = q.Options[len(q.Options)-1].Label
 				}
-				rawAnswer, err := json.Marshal(answers)
+				rawDefault, err := json.Marshal(defaultAnswers)
 				if err != nil {
 					t.Fatal(err)
+				}
+				rawLongest, err := json.Marshal(longestAnswers)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(rawLongest) <= len(rawDefault) {
+					t.Fatalf("expected longest override (%d bytes) to exceed default (%d bytes)", len(rawLongest), len(rawDefault))
+				}
+
+				rawAnswer := rawDefault
+				if tc.pickLongest {
+					rawAnswer = rawLongest
 				}
 
 				// Oversized note exceeding remaining metadata budget must return actionable 400 without corrupting state.
@@ -1333,8 +1418,8 @@ func TestDecisionFormLifecycleAndMetadataBudget(t *testing.T) {
 				})).Want(http.StatusBadRequest)
 
 				note := ""
-				if withNote {
-					note = "Confirmed longest overrides after staging soak."
+				if tc.withNote {
+					note = "Confirmed " + tc.name + " after staging soak."
 				}
 				var answered DecisionResponse
 				testutil.Call(t, testHandler.RespondToIssueDecision, decisionRequest(http.MethodPost, issueID, "/respond", map[string]string{
